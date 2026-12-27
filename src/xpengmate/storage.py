@@ -327,6 +327,40 @@ CREATE TABLE IF NOT EXISTS poll_log (
     observed_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_poll_log_time ON poll_log (observed_at DESC);
+
+-- Direct vehicle-side DoIP/VHAL BMS & health telemetry pushed from G6 Hub or T4G
+-- (bypasses cloud API limitations and captures real NVM SOH, cell delta, 12V & eMMC).
+CREATE TABLE IF NOT EXISTS local_bms_samples (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    vin                TEXT NOT NULL,
+    observed_at        REAL NOT NULL,
+    source             TEXT,
+    odometer_km        REAL,
+    soc_hv             REAL,
+    soh_display        REAL,
+    soh_calc           REAL,
+    soh_nvm            REAL,
+    cell_max_mv        INTEGER,
+    cell_min_mv        INTEGER,
+    cell_diff_mv       INTEGER,
+    temp_max_c         REAL,
+    temp_min_c         REAL,
+    pack_volt          REAL,
+    pack_current       REAL,
+    insulation_kohm    INTEGER,
+    volt_12v           REAL,
+    soc_12v            INTEGER,
+    charge_ah_total    INTEGER,
+    discharge_ah_total INTEGER,
+    battery_life_s     INTEGER,
+    emmc_life          INTEGER,
+    tmcu_storage_life  INTEGER,
+    dtc_active_count   INTEGER,
+    raw_json           TEXT,
+    UNIQUE (vin, observed_at)
+);
+CREATE INDEX IF NOT EXISTS idx_local_bms_vin_time
+    ON local_bms_samples (vin, observed_at DESC);
 """
 
 
@@ -373,6 +407,43 @@ def _unit_text(unit: Any) -> Optional[str]:
     millisecond epoch — one of two possibilities, stated as fact.
     """
     return None if unit is None else str(getattr(unit, "value", unit))
+
+
+def _local_bms_within_delta(prev: sqlite3.Row, sample: Dict[str, Any]) -> bool:
+    """Return True when all key BMS health metrics stayed within noise bounds."""
+    def _changed_f(col: str, eps: float) -> bool:
+        old, new = prev[col], sample.get(col)
+        if new is None:
+            return False
+        if old is None:
+            return True
+        return abs(float(new) - float(old)) >= eps
+
+    def _changed_i(col: str, eps: int) -> bool:
+        old, new = prev[col], sample.get(col)
+        if new is None:
+            return False
+        if old is None:
+            return True
+        return abs(int(new) - int(old)) >= eps
+
+    if _changed_f("soh_display", 0.1):
+        return False
+    if _changed_f("soh_nvm", 0.1):
+        return False
+    if _changed_f("soc_hv", 1.0):
+        return False
+    if _changed_f("odometer_km", 1.0):
+        return False
+    if _changed_f("volt_12v", 0.1):
+        return False
+    if _changed_i("cell_diff_mv", 2):
+        return False
+    if _changed_i("soc_12v", 2):
+        return False
+    if _changed_i("dtc_active_count", 1):
+        return False
+    return True
 
 
 def _tire_reading(value: Any) -> Optional[float]:
@@ -1216,6 +1287,98 @@ class Database:
                 (scope, vin, cursor_ts, _now(), note),
             )
 
+    # -- local vehicle BMS/DoIP samples -------------------------------------
+
+    def _has_table(self, table: str) -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (table,),
+        ).fetchone()
+        return row is not None
+
+    def latest_local_bms(self, vin: str) -> Optional[sqlite3.Row]:
+        if not self._has_table("local_bms_samples"):
+            return None
+        return self._conn.execute(
+            "SELECT * FROM local_bms_samples WHERE vin=? "
+            "ORDER BY observed_at DESC LIMIT 1",
+            (vin,),
+        ).fetchone()
+
+    def local_bms_samples(self, vin: str, limit: int = 100) -> List[sqlite3.Row]:
+        if not self._has_table("local_bms_samples"):
+            return []
+        return list(self._conn.execute(
+            "SELECT * FROM local_bms_samples WHERE vin=? "
+            "ORDER BY observed_at DESC LIMIT ?",
+            (vin, limit),
+        ))
+
+    def add_local_bms_sample(
+        self,
+        vin: str,
+        sample: Dict[str, Any],
+        *,
+        observed_at: Optional[float] = None,
+        min_interval_s: float = 1800.0,
+        force: bool = False,
+    ) -> Tuple[bool, bool]:
+        """Insert a vehicle-side BMS/DoIP telemetry row with delta deduplication.
+
+        Returns ``(inserted, deduplicated)``. When ``force`` is False and the
+        newest stored sample for ``vin`` is younger than ``min_interval_s`` and
+        every key metric stayed within noise thresholds, the write is skipped
+        to avoid wearing flash with identical rows.
+        """
+        ts = _now() if observed_at is None else float(observed_at)
+        if not force:
+            prev = self.latest_local_bms(vin)
+            if prev is not None and (ts - float(prev["observed_at"])) < min_interval_s:
+                if _local_bms_within_delta(prev, sample):
+                    return False, True
+
+        with self.transaction() as c:
+            cur = c.execute(
+                """INSERT OR IGNORE INTO local_bms_samples (
+                       vin, observed_at, source, odometer_km, soc_hv,
+                       soh_display, soh_calc, soh_nvm,
+                       cell_max_mv, cell_min_mv, cell_diff_mv,
+                       temp_max_c, temp_min_c, pack_volt, pack_current,
+                       insulation_kohm, volt_12v, soc_12v,
+                       charge_ah_total, discharge_ah_total, battery_life_s,
+                       emmc_life, tmcu_storage_life, dtc_active_count, raw_json
+                   ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    vin,
+                    ts,
+                    sample.get("source"),
+                    sample.get("odometer_km"),
+                    sample.get("soc_hv"),
+                    sample.get("soh_display"),
+                    sample.get("soh_calc"),
+                    sample.get("soh_nvm"),
+                    sample.get("cell_max_mv"),
+                    sample.get("cell_min_mv"),
+                    sample.get("cell_diff_mv"),
+                    sample.get("temp_max_c"),
+                    sample.get("temp_min_c"),
+                    sample.get("pack_volt"),
+                    sample.get("pack_current"),
+                    sample.get("insulation_kohm"),
+                    sample.get("volt_12v"),
+                    sample.get("soc_12v"),
+                    sample.get("charge_ah_total"),
+                    sample.get("discharge_ah_total"),
+                    sample.get("battery_life_s"),
+                    sample.get("emmc_life"),
+                    sample.get("tmcu_storage_life"),
+                    sample.get("dtc_active_count"),
+                    _dump(sample.get("raw") if "raw" in sample else sample),
+                ),
+            )
+            inserted = (cur.rowcount or 0) > 0
+        return inserted, (not inserted)
+
     # -- observability ------------------------------------------------------
 
     def log_poll(self, endpoint: str, ok: bool, vin: str = "",
@@ -1233,6 +1396,13 @@ class Database:
     def recent_polls(self, limit: int = 20) -> List[sqlite3.Row]:
         return list(self._conn.execute(
             "SELECT * FROM poll_log ORDER BY observed_at DESC LIMIT ?", (limit,)))
+
+    def local_bms_count(self, vin: str) -> int:
+        if not self._has_table("local_bms_samples"):
+            return 0
+        return int(self._conn.execute(
+            "SELECT COUNT(*) FROM local_bms_samples WHERE vin=?", (vin,)
+        ).fetchone()[0])
 
     def stats(self, vin: str) -> Dict[str, int]:
         def count(table: str) -> int:

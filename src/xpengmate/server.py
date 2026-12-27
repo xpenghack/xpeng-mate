@@ -17,15 +17,17 @@ per request to honor SQLite's thread-locality rule under WAL mode.
 
 from __future__ import annotations
 
+import hmac
 import html
 import json
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
+from .local_ingest import MAX_INGEST_BODY_BYTES, ingest_local_payload
 from .models import UNKNOWN_UNIT
 from .storage import Database
 from .vehicle_models import vehicle_model_label
@@ -37,6 +39,7 @@ __all__ = [
     "DEFAULT_DAYS",
     "build_status_payload",
     "dispatch_request",
+    "dispatch_post_request",
     "build_server",
     "serve_forever",
 ]
@@ -200,6 +203,25 @@ def build_status_payload(db_path: Path, *, redact: bool = False) -> Dict[str, An
                 "counts": db.stats(vin),
                 "latest_state": state_out,
             }
+            local_bms = db.latest_local_bms(vin)
+            if local_bms is not None:
+                entry["local_bms_count"] = db.local_bms_count(vin)
+                entry["latest_local_bms"] = {
+                    "observed_at": _row_field(local_bms, "observed_at"),
+                    "source": _row_field(local_bms, "source"),
+                    "odometer_km": _row_field(local_bms, "odometer_km"),
+                    "soc_hv": _row_field(local_bms, "soc_hv"),
+                    "soh_display": _row_field(local_bms, "soh_display"),
+                    "soh_calc": _row_field(local_bms, "soh_calc"),
+                    "soh_nvm": _row_field(local_bms, "soh_nvm"),
+                    "cell_diff_mv": _row_field(local_bms, "cell_diff_mv"),
+                    "insulation_kohm": _row_field(local_bms, "insulation_kohm"),
+                    "volt_12v": _row_field(local_bms, "volt_12v"),
+                    "soc_12v": _row_field(local_bms, "soc_12v"),
+                    "pack_volt": _row_field(local_bms, "pack_volt"),
+                    "emmc_life": _row_field(local_bms, "emmc_life"),
+                    "dtc_active_count": _row_field(local_bms, "dtc_active_count"),
+                }
             if summary_fn is not None:
                 try:
                     analytics = summary_fn(db, vin=vin)
@@ -248,6 +270,7 @@ def dispatch_request(
     *,
     default_days: int = DEFAULT_DAYS,
     redact: bool = False,
+    local_ingest_enabled: bool = False,
 ) -> Tuple[int, str, bytes]:
     """Pure request router for testing and HTTP handling.
 
@@ -263,6 +286,7 @@ def dispatch_request(
                 "ok": True,
                 "version": __version__,
                 "db_exists": db_path.exists(),
+                "local_ingest_enabled": bool(local_ingest_enabled),
             },
             ensure_ascii=False,
         ).encode("utf-8")
@@ -292,6 +316,69 @@ def dispatch_request(
     return 404, "application/json; charset=utf-8", body
 
 
+def _extract_bearer_token(headers: Optional[Mapping[str, str]]) -> str:
+    if not headers:
+        return ""
+    norm = {str(k).lower(): str(v).strip() for k, v in headers.items()}
+    direct = norm.get("x-ingest-token", "")
+    if direct:
+        return direct
+    auth = norm.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return ""
+
+
+def dispatch_post_request(
+    db_path: Path,
+    target: str,
+    body_bytes: bytes,
+    *,
+    headers: Optional[Mapping[str, str]] = None,
+    ingest_token: Optional[str] = None,
+    allow_local_ingest: bool = False,
+) -> Tuple[int, str, bytes]:
+    """Handle POST routes (currently ``POST /api/ingest/local``)."""
+    parsed = urlsplit(target)
+    route = parsed.path or "/"
+    if route != "/api/ingest/local":
+        body = json.dumps({"error": "not_found", "path": route}, ensure_ascii=False).encode("utf-8")
+        return 404, "application/json; charset=utf-8", body
+
+    token = (ingest_token or "").strip()
+    if not (allow_local_ingest or token):
+        body = json.dumps(
+            {"error": "local_ingest_disabled", "hint": "start serve with --ingest-token or --allow-local-ingest"},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        return 403, "application/json; charset=utf-8", body
+
+    if token:
+        supplied = _extract_bearer_token(headers)
+        if not supplied or not hmac.compare_digest(supplied, token):
+            body = json.dumps({"error": "unauthorized"}, ensure_ascii=False).encode("utf-8")
+            return 401, "application/json; charset=utf-8", body
+
+    if len(body_bytes) > MAX_INGEST_BODY_BYTES:
+        body = json.dumps({"error": "payload_too_large"}, ensure_ascii=False).encode("utf-8")
+        return 413, "application/json; charset=utf-8", body
+
+    try:
+        parsed_json = json.loads(body_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        body = json.dumps({"error": "invalid_json"}, ensure_ascii=False).encode("utf-8")
+        return 400, "application/json; charset=utf-8", body
+
+    try:
+        result = ingest_local_payload(db_path, parsed_json)
+    except ValueError as exc:
+        body = json.dumps({"error": "bad_request", "detail": str(exc)}, ensure_ascii=False).encode("utf-8")
+        return 400, "application/json; charset=utf-8", body
+
+    body = json.dumps(result, ensure_ascii=False).encode("utf-8")
+    return 200, "application/json; charset=utf-8", body
+
+
 def build_server(
     db_path: Path,
     *,
@@ -299,25 +386,15 @@ def build_server(
     port: int = DEFAULT_PORT,
     default_days: int = DEFAULT_DAYS,
     redact: bool = False,
+    ingest_token: Optional[str] = None,
+    allow_local_ingest: bool = False,
 ) -> ThreadingHTTPServer:
-    """Create a configured read-only ``ThreadingHTTPServer`` (not yet serving)."""
+    """Create a configured ``ThreadingHTTPServer`` (not yet serving)."""
     resolved = Path(db_path)
+    ingest_enabled = bool(allow_local_ingest or (ingest_token or "").strip())
 
     class _DashboardHandler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
-            try:
-                status, content_type, body = dispatch_request(
-                    resolved,
-                    self.path,
-                    default_days=default_days,
-                    redact=redact,
-                )
-            except Exception as exc:  # pragma: no cover - defensive 500 path
-                status = 500
-                content_type = "application/json; charset=utf-8"
-                body = json.dumps(
-                    {"error": "internal_error", "detail": type(exc).__name__}
-                ).encode("utf-8")
+        def _write_response(self, status: int, content_type: str, body: bytes) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
@@ -325,6 +402,61 @@ def build_server(
                 self.send_header(hk, hv)
             self.end_headers()
             self.wfile.write(body)
+
+        def do_GET(self) -> None:  # noqa: N802
+            try:
+                status, content_type, body = dispatch_request(
+                    resolved,
+                    self.path,
+                    default_days=default_days,
+                    redact=redact,
+                    local_ingest_enabled=ingest_enabled,
+                )
+            except Exception as exc:  # pragma: no cover - defensive 500 path
+                status = 500
+                content_type = "application/json; charset=utf-8"
+                body = json.dumps(
+                    {"error": "internal_error", "detail": type(exc).__name__}
+                ).encode("utf-8")
+            self._write_response(status, content_type, body)
+
+        def do_POST(self) -> None:  # noqa: N802
+            try:
+                raw_len = self.headers.get("Content-Length", "0")
+                try:
+                    length = int(raw_len)
+                except ValueError:
+                    length = -1
+                if length < 0:
+                    self._write_response(
+                        400,
+                        "application/json; charset=utf-8",
+                        json.dumps({"error": "invalid_content_length"}).encode("utf-8"),
+                    )
+                    return
+                if length > MAX_INGEST_BODY_BYTES:
+                    self._write_response(
+                        413,
+                        "application/json; charset=utf-8",
+                        json.dumps({"error": "payload_too_large"}).encode("utf-8"),
+                    )
+                    return
+                body_bytes = self.rfile.read(length) if length > 0 else b""
+                status, content_type, body = dispatch_post_request(
+                    resolved,
+                    self.path,
+                    body_bytes,
+                    headers=dict(self.headers.items()),
+                    ingest_token=ingest_token,
+                    allow_local_ingest=allow_local_ingest,
+                )
+            except Exception as exc:  # pragma: no cover - defensive 500 path
+                status = 500
+                content_type = "application/json; charset=utf-8"
+                body = json.dumps(
+                    {"error": "internal_error", "detail": type(exc).__name__}
+                ).encode("utf-8")
+            self._write_response(status, content_type, body)
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
@@ -339,6 +471,8 @@ def serve_forever(
     port: int = DEFAULT_PORT,
     default_days: int = DEFAULT_DAYS,
     redact: bool = False,
+    ingest_token: Optional[str] = None,
+    allow_local_ingest: bool = False,
 ) -> None:
     """Start the dashboard server and block until interrupted."""
     server = build_server(
@@ -347,6 +481,8 @@ def serve_forever(
         port=port,
         default_days=default_days,
         redact=redact,
+        ingest_token=ingest_token,
+        allow_local_ingest=allow_local_ingest,
     )
     try:
         server.serve_forever()

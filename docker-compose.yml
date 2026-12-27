@@ -128,11 +128,14 @@ services:
       dockerfile: Dockerfile
     image: xpengmate:0.5.0
     profiles: ["web"]
+    environment:
+      XPENG_INGEST_TOKEN: "${XPENG_INGEST_TOKEN:-}"
     ports:
       - "${XPENG_BIND_ADDR:-127.0.0.1}:${XPENG_WEB_PORT:-8080}:8080"
     volumes:
       # SQLite WAL mode requires a writable directory to map -shm sidecars;
-      # read-only access is enforced by the app (mode=ro + PRAGMA query_only=ON).
+      # read-only access is enforced by GET handlers (mode=ro + PRAGMA query_only=ON),
+      # while POST /api/ingest/local only activates when XPENG_INGEST_TOKEN is set.
       - collector-data:/data
     restart: unless-stopped
     command:

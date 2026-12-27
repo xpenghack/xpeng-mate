@@ -156,6 +156,108 @@
           "rawSql": "SELECT FLOOR(battery_soc / 10.0) * 10 AS soc_bucket, COUNT(*) AS samples FROM vehicle_states WHERE vin = ${vin:sqlstring} AND battery_soc IS NOT NULL AND observed_at >= ${__from} / 1000.0 AND observed_at <= ${__to} / 1000.0 GROUP BY FLOOR(battery_soc / 10.0) * 10 ORDER BY soc_bucket"
         }
       ]
+    },
+    {
+      "id": 9,
+      "type": "stat",
+      "title": "车端真实 BMS SOH (NVM %)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 20 },
+      "fieldConfig": { "defaults": { "unit": "percent" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT COALESCE(soh_nvm, soh_display) AS soh_pct FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND (soh_nvm IS NOT NULL OR soh_display IS NOT NULL) ORDER BY observed_at DESC LIMIT 1"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "stat",
+      "title": "最新电芯压差 (mV)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 20 },
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT cell_diff_mv FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND cell_diff_mv IS NOT NULL ORDER BY observed_at DESC LIMIT 1"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "stat",
+      "title": "12V 小电瓶电压 (V)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 20 },
+      "fieldConfig": { "defaults": { "unit": "volt" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT volt_12v FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND volt_12v IS NOT NULL ORDER BY observed_at DESC LIMIT 1"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "绝缘阻值 (kOhm)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 20 },
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT insulation_kohm FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND insulation_kohm IS NOT NULL ORDER BY observed_at DESC LIMIT 1"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "车端 BMS 真实 SOH 与电芯压差趋势",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_timestamp(observed_at) AS time, soh_nvm, soh_display, cell_diff_mv FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND observed_at >= ${__from} / 1000.0 AND observed_at <= ${__to} / 1000.0 ORDER BY observed_at"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "12V 蓄电池电压与电量趋势",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_timestamp(observed_at) AS time, volt_12v, soc_12v FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND observed_at >= ${__from} / 1000.0 AND observed_at <= ${__to} / 1000.0 ORDER BY observed_at"
+        }
+      ]
     }
   ]
 }

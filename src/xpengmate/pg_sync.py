@@ -28,6 +28,9 @@ _INT_COLUMNS = frozenset({
     "detail_fetched", "relation_type", "is_owner", "charging",
     "driver_door_lock_st", "hvac_on", "ok", "rows", "server_ts_ms", "ts_ms",
     "start_ts_ms", "end_ts_ms", "start_ms", "end_ms",
+    "cell_max_mv", "cell_min_mv", "cell_diff_mv", "insulation_kohm",
+    "soc_12v", "charge_ah_total", "discharge_ah_total", "battery_life_s",
+    "emmc_life", "tmcu_storage_life", "dtc_active_count",
 })
 _REAL_COLUMNS = frozenset({
     "total_mileage", "available_distance", "battery_soc", "observed_at",
@@ -38,6 +41,8 @@ _REAL_COLUMNS = frozenset({
     "energy_per_distance", "soc", "power", "current", "voltage",
     "total_consumption", "drive_consumption", "parking_consumption",
     "recycled_energy", "drive_mileage", "consumption", "avg_power",
+    "odometer_km", "soc_hv", "soh_display", "soh_calc", "soh_nvm",
+    "temp_max_c", "temp_min_c", "pack_volt", "pack_current", "volt_12v",
 })
 
 
@@ -98,6 +103,15 @@ TABLE_SPECS: Tuple[TableSpec, ...] = (
         ("id", "vin", "endpoint", "ok", "code", "msg", "rows",
          "duration_ms", "observed_at"),
         ("id",), "observed_at"),
+    TableSpec(
+        "local_bms_samples",
+        ("vin", "observed_at", "source", "odometer_km", "soc_hv",
+         "soh_display", "soh_calc", "soh_nvm", "cell_max_mv", "cell_min_mv",
+         "cell_diff_mv", "temp_max_c", "temp_min_c", "pack_volt",
+         "pack_current", "insulation_kohm", "volt_12v", "soc_12v",
+         "charge_ah_total", "discharge_ah_total", "battery_life_s",
+         "emmc_life", "tmcu_storage_life", "dtc_active_count"),
+        ("vin", "observed_at"), "observed_at"),
 )
 
 SPECS_BY_NAME: Dict[str, TableSpec] = {spec.name: spec for spec in TABLE_SPECS}

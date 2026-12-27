@@ -307,7 +307,7 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--days", type=int, default=30,
                    help="window in days, 0 for all history (default: 30)")
 
-    sv = add("serve", "serve the read-only HTML dashboard and /api/status JSON")
+    sv = add("serve", "serve the HTML dashboard, /api/status JSON, and optional local vehicle ingest")
     sv.add_argument("--host", default="127.0.0.1",
                     help="bind address (default: 127.0.0.1)")
     sv.add_argument("--port", type=int, default=8080,
@@ -318,6 +318,11 @@ def build_parser() -> argparse.ArgumentParser:
     sv.add_argument("--redact", action="store_true", default=False,
                     help="redact VIN, plate number, and coordinates in "
                          "/api/status output")
+    sv.add_argument("--ingest-token", default=None,
+                    help="bearer token enabling POST /api/ingest/local from head unit / T4G "
+                         "(falls back to XPENG_INGEST_TOKEN env var)")
+    sv.add_argument("--allow-local-ingest", action="store_true", default=False,
+                    help="enable POST /api/ingest/local without token (LAN/trusted use only)")
 
     sp = add("sync-pg", "idempotently sync SQLite telemetry into PostgreSQL "
                         "for Grafana dashboards")
@@ -1569,15 +1574,20 @@ def cmd_import_backup(args) -> int:
 
 
 def cmd_serve(args) -> int:
-    """Start the built-in read-only lightweight Web Dashboard server."""
+    """Start the built-in lightweight Web Dashboard server (with optional local ingest)."""
     from .server import serve_forever
 
     if not 1 <= int(args.port) <= 65535:
         print("error: --port must be between 1 and 65535", file=sys.stderr)
         return 2
+    ingest_token = getattr(args, "ingest_token", None)
+    if ingest_token is None:
+        ingest_token = (os.environ.get("XPENG_INGEST_TOKEN") or "").strip() or None
+    allow_local_ingest = bool(getattr(args, "allow_local_ingest", False))
+    ingest_mode = "token" if ingest_token else ("open" if allow_local_ingest else "off")
     print(
         f"XPengMate Web Dashboard listening on http://{args.host}:{args.port}/ "
-        f"(db={args.db}, default_days={args.days})",
+        f"(db={args.db}, default_days={args.days}, local_ingest={ingest_mode})",
         flush=True,
     )
     serve_forever(
@@ -1586,6 +1596,8 @@ def cmd_serve(args) -> int:
         port=int(args.port),
         default_days=int(args.days),
         redact=bool(getattr(args, "redact", False)),
+        ingest_token=ingest_token,
+        allow_local_ingest=allow_local_ingest,
     )
     return 0
 
