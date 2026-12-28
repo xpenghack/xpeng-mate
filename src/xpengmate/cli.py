@@ -323,6 +323,21 @@ def build_parser() -> argparse.ArgumentParser:
                          "(falls back to XPENG_INGEST_TOKEN env var)")
     sv.add_argument("--allow-local-ingest", action="store_true", default=False,
                     help="enable POST /api/ingest/local without token (LAN/trusted use only)")
+    sv.add_argument("--default-vin", default=None,
+                    help="default VIN for privacy-mode local ingest payloads without vin "
+                         "(falls back to XPENG_INGEST_DEFAULT_VIN env var or sole DB vehicle)")
+
+    gb = add("import-gb32960",
+             "import plaintext GB/T 32960 gb.txt files (incl. 150-cell voltages & 36 probes)")
+    gb.add_argument("path", help="path to a gb.txt file or directory tree containing gb.txt")
+    gb.add_argument("--vin", default=None,
+                    help="override target VIN (default: VIN in frame or sole DB vehicle)")
+    gb.add_argument("--bms-interval", type=float, default=300.0,
+                    help="min seconds between quiet BMS rows (default: 300)")
+    gb.add_argument("--cell-interval", type=float, default=1800.0,
+                    help="min seconds between quiet 150-cell snapshots (default: 1800)")
+    gb.add_argument("--report", default=None,
+                    help="optional path to write a self-contained HTML 150-cell health report")
 
     sp = add("sync-pg", "idempotently sync SQLite telemetry into PostgreSQL "
                         "for Grafana dashboards")
@@ -1583,6 +1598,9 @@ def cmd_serve(args) -> int:
     ingest_token = getattr(args, "ingest_token", None)
     if ingest_token is None:
         ingest_token = (os.environ.get("XPENG_INGEST_TOKEN") or "").strip() or None
+    default_vin = getattr(args, "default_vin", None)
+    if default_vin is None:
+        default_vin = (os.environ.get("XPENG_INGEST_DEFAULT_VIN") or "").strip() or None
     allow_local_ingest = bool(getattr(args, "allow_local_ingest", False))
     ingest_mode = "token" if ingest_token else ("open" if allow_local_ingest else "off")
     print(
@@ -1598,7 +1616,38 @@ def cmd_serve(args) -> int:
         redact=bool(getattr(args, "redact", False)),
         ingest_token=ingest_token,
         allow_local_ingest=allow_local_ingest,
+        default_vin=default_vin,
     )
+    return 0
+
+
+def cmd_import_gb32960(args) -> int:
+    """Import GB/T 32960 gb.txt history and optionally render a 150-cell HTML report."""
+    from .gb32960 import import_gb32960_path, render_bms_cell_report_html
+
+    db_path = Path(args.db)
+    res = import_gb32960_path(
+        db_path,
+        Path(args.path),
+        vin_override=args.vin,
+        min_bms_interval_s=float(args.bms_interval),
+        min_cell_interval_s=float(args.cell_interval),
+    )
+    if args.report:
+        db = Database(db_path, read_only=True)
+        try:
+            vin = args.vin or (res["vins"][0] if res["vins"] else None)
+            html_doc = render_bms_cell_report_html(db, vin=vin)
+        finally:
+            db.close()
+        out_path = Path(args.report)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(html_doc, encoding="utf-8")
+        res["report"] = str(out_path)
+    res["vins"] = [
+        (f"{v[:4]}***{v[-4:]}" if len(v) > 8 else "***") for v in res.get("vins", [])
+    ]
+    print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -1851,6 +1900,7 @@ COMMANDS = {
     "prune": cmd_prune,
     "html": cmd_html,
     "serve": cmd_serve,
+    "import-gb32960": cmd_import_gb32960,
     "sync-pg": cmd_sync_pg,
     "geofence": cmd_geofence,
     "login": cmd_login,

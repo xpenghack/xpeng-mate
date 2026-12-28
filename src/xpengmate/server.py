@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
+from .gb32960 import render_bms_cell_report_html
 from .local_ingest import MAX_INGEST_BODY_BYTES, ingest_local_payload
 from .models import UNKNOWN_UNIT
 from .storage import Database
@@ -312,6 +313,17 @@ def dispatch_request(
             db.close()
         return 200, "text/html; charset=utf-8", doc.encode("utf-8")
 
+    if route in ("/bms", "/bms.html"):
+        if not db_path.exists():
+            return 200, "text/html; charset=utf-8", _empty_db_html(db_path).encode("utf-8")
+        vin = (query.get("vin") or [None])[0] or None
+        db = Database(db_path, read_only=True)
+        try:
+            doc = render_bms_cell_report_html(db, vin=vin)
+        finally:
+            db.close()
+        return 200, "text/html; charset=utf-8", doc.encode("utf-8")
+
     body = json.dumps({"error": "not_found", "path": route}, ensure_ascii=False).encode("utf-8")
     return 404, "application/json; charset=utf-8", body
 
@@ -337,6 +349,7 @@ def dispatch_post_request(
     headers: Optional[Mapping[str, str]] = None,
     ingest_token: Optional[str] = None,
     allow_local_ingest: bool = False,
+    default_vin: Optional[str] = None,
 ) -> Tuple[int, str, bytes]:
     """Handle POST routes (currently ``POST /api/ingest/local``)."""
     parsed = urlsplit(target)
@@ -370,7 +383,7 @@ def dispatch_post_request(
         return 400, "application/json; charset=utf-8", body
 
     try:
-        result = ingest_local_payload(db_path, parsed_json)
+        result = ingest_local_payload(db_path, parsed_json, default_vin=default_vin)
     except ValueError as exc:
         body = json.dumps({"error": "bad_request", "detail": str(exc)}, ensure_ascii=False).encode("utf-8")
         return 400, "application/json; charset=utf-8", body
@@ -388,6 +401,7 @@ def build_server(
     redact: bool = False,
     ingest_token: Optional[str] = None,
     allow_local_ingest: bool = False,
+    default_vin: Optional[str] = None,
 ) -> ThreadingHTTPServer:
     """Create a configured ``ThreadingHTTPServer`` (not yet serving)."""
     resolved = Path(db_path)
@@ -449,6 +463,7 @@ def build_server(
                     headers=dict(self.headers.items()),
                     ingest_token=ingest_token,
                     allow_local_ingest=allow_local_ingest,
+                    default_vin=default_vin,
                 )
             except Exception as exc:  # pragma: no cover - defensive 500 path
                 status = 500
@@ -473,6 +488,7 @@ def serve_forever(
     redact: bool = False,
     ingest_token: Optional[str] = None,
     allow_local_ingest: bool = False,
+    default_vin: Optional[str] = None,
 ) -> None:
     """Start the dashboard server and block until interrupted."""
     server = build_server(
@@ -483,6 +499,7 @@ def serve_forever(
         redact=redact,
         ingest_token=ingest_token,
         allow_local_ingest=allow_local_ingest,
+        default_vin=default_vin,
     )
     try:
         server.serve_forever()

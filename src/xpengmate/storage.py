@@ -361,6 +361,36 @@ CREATE TABLE IF NOT EXISTS local_bms_samples (
 );
 CREATE INDEX IF NOT EXISTS idx_local_bms_vin_time
     ON local_bms_samples (vin, observed_at DESC);
+
+-- Full 150-cell & 36-probe snapshots imported from GB/T 32960 gb.txt
+CREATE TABLE IF NOT EXISTS gb32960_cell_snapshots (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    vin            TEXT NOT NULL,
+    observed_at    REAL NOT NULL,
+    gb_ts          TEXT,
+    soc_hv         REAL,
+    pack_volt      REAL,
+    pack_current   REAL,
+    charging       INTEGER,
+    cell_count     INTEGER,
+    cell_max_mv    INTEGER,
+    cell_max_idx   INTEGER,
+    cell_min_mv    INTEGER,
+    cell_min_idx   INTEGER,
+    cell_diff_mv   INTEGER,
+    cell_mean_mv   REAL,
+    cell_std_mv    REAL,
+    probe_count    INTEGER,
+    temp_max_c     REAL,
+    temp_max_idx   INTEGER,
+    temp_min_c     REAL,
+    temp_min_idx   INTEGER,
+    cells_json     TEXT,
+    probes_json    TEXT,
+    UNIQUE (vin, observed_at)
+);
+CREATE INDEX IF NOT EXISTS idx_gb_cells_vin_time
+    ON gb32960_cell_snapshots (vin, observed_at DESC);
 """
 
 
@@ -443,6 +473,19 @@ def _local_bms_within_delta(prev: sqlite3.Row, sample: Dict[str, Any]) -> bool:
         return False
     if _changed_i("dtc_active_count", 1):
         return False
+    # Also honour live T4G state transitions (stale zeroing, DC-DC, charging,
+    # 8155 wake state, alarm level, or significant current change).
+    if _changed_f("pack_current", 0.5):
+        return False
+    new_raw = sample.get("raw") if isinstance(sample.get("raw"), dict) else {}
+    if new_raw:
+        try:
+            old_raw = json.loads(prev["raw_json"] or "{}") if prev["raw_json"] else {}
+        except (TypeError, ValueError):
+            old_raw = {}
+        for key in ("gb_stale", "dcdc_on", "charging", "cdcu_awake", "alarm_level"):
+            if key in new_raw and old_raw.get(key) != new_raw.get(key):
+                return False
     return True
 
 
@@ -1402,6 +1445,73 @@ class Database:
             return 0
         return int(self._conn.execute(
             "SELECT COUNT(*) FROM local_bms_samples WHERE vin=?", (vin,)
+        ).fetchone()[0])
+
+    # -- GB/T 32960 full 150-cell & 36-probe snapshots ----------------------
+
+    def add_gb32960_cell_snapshot(
+        self,
+        vin: str,
+        snap: Dict[str, Any],
+        *,
+        observed_at: Optional[float] = None,
+    ) -> bool:
+        """Idempotently store one downsampled full-cell GB/T 32960 snapshot."""
+        ts = _now() if observed_at is None else float(observed_at)
+        with self.transaction() as c:
+            cur = c.execute(
+                """INSERT OR IGNORE INTO gb32960_cell_snapshots (
+                       vin, observed_at, gb_ts, soc_hv, pack_volt, pack_current,
+                       charging, cell_count, cell_max_mv, cell_max_idx,
+                       cell_min_mv, cell_min_idx, cell_diff_mv, cell_mean_mv,
+                       cell_std_mv, probe_count, temp_max_c, temp_max_idx,
+                       temp_min_c, temp_min_idx, cells_json, probes_json
+                   ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    vin,
+                    ts,
+                    snap.get("gb_ts"),
+                    snap.get("soc_hv"),
+                    snap.get("pack_volt"),
+                    snap.get("pack_current"),
+                    snap.get("charging"),
+                    snap.get("cell_count"),
+                    snap.get("cell_max_mv"),
+                    snap.get("cell_max_idx"),
+                    snap.get("cell_min_mv"),
+                    snap.get("cell_min_idx"),
+                    snap.get("cell_diff_mv"),
+                    snap.get("cell_mean_mv"),
+                    snap.get("cell_std_mv"),
+                    snap.get("probe_count"),
+                    snap.get("temp_max_c"),
+                    snap.get("temp_max_idx"),
+                    snap.get("temp_min_c"),
+                    snap.get("temp_min_idx"),
+                    _dump(snap.get("cells_mv")),
+                    _dump(snap.get("probes_c")),
+                ),
+            )
+            return (cur.rowcount or 0) > 0
+
+    def gb32960_cell_snapshots(self, vin: str, limit: int = 200) -> List[sqlite3.Row]:
+        if not self._has_table("gb32960_cell_snapshots"):
+            return []
+        return list(self._conn.execute(
+            "SELECT * FROM gb32960_cell_snapshots WHERE vin=? "
+            "ORDER BY observed_at DESC LIMIT ?",
+            (vin, limit),
+        ))
+
+    def latest_gb32960_cell_snapshot(self, vin: str) -> Optional[sqlite3.Row]:
+        rows = self.gb32960_cell_snapshots(vin, limit=1)
+        return rows[0] if rows else None
+
+    def gb32960_cell_snapshot_count(self, vin: str) -> int:
+        if not self._has_table("gb32960_cell_snapshots"):
+            return 0
+        return int(self._conn.execute(
+            "SELECT COUNT(*) FROM gb32960_cell_snapshots WHERE vin=?", (vin,)
         ).fetchone()[0])
 
     def stats(self, vin: str) -> Dict[str, int]:

@@ -60,6 +60,34 @@ class VehicleStatus:
     doors_open: bool | None = None
     windows_open: bool | None = None
     sentry_mode: bool | None = None
+    # Local T4G / GB/T 32960 BMS & modem telemetry (merged from local_bms_samples)
+    pack_voltage: float | None = None
+    pack_current: float | None = None
+    pack_power_kw: float | None = None
+    vehicle_speed_kmh: float | None = None
+    cell_max_mv: int | None = None
+    cell_min_mv: int | None = None
+    cell_diff_mv: int | None = None
+    battery_temp_max_c: float | None = None
+    battery_temp_min_c: float | None = None
+    insulation_kohm: int | None = None
+    motor_temp_c: float | None = None
+    motor_ctrl_temp_c: float | None = None
+    t4g_rsrp: int | None = None
+    t4g_rssi: int | None = None
+    t4g_net_type: int | None = None
+    t4g_temp_c: float | None = None
+    t4g_pa_temp_c: float | None = None
+    t4g_mem_avail_kb: int | None = None
+    t4g_rmnet5_kb: int | None = None
+    cdcu_awake: bool | None = None
+    dcdc_active: bool | None = None
+    gb_alarm: bool | None = None
+    gb_alarm_level: int | None = None
+    gb_alarm_flags: int | None = None
+    gb_ts: str | None = None
+    gb_stale: bool | None = None
+    bms_observed_at: float | None = None
     last_update: float | None = None
     raw: dict = field(default_factory=dict)
 

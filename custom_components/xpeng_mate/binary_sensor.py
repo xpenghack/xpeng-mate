@@ -39,6 +39,9 @@ async def async_setup_entry(
             XPengDoorsOpen(coordinator, entry),
             XPengWindowsOpen(coordinator, entry),
             XPengSentryMode(coordinator, entry),
+            XPengCdcuAwake(coordinator, entry),
+            XPengDcdcActive(coordinator, entry),
+            XPengGbAlarm(coordinator, entry),
         ]
     )
 
@@ -165,3 +168,54 @@ class XPengSentryMode(XPengBinaryBase):
     @property
     def is_on(self) -> bool | None:
         return self.data.sentry_mode
+
+
+class XPengCdcuAwake(XPengBinaryBase):
+    """Whether the 8155 cockpit head unit Ethernet link is awake."""
+
+    _attr_device_class = getattr(BinarySensorDeviceClass, "CONNECTIVITY", None)
+    _attr_icon = "mdi:car-connected"
+
+    def __init__(self, coordinator: Any, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "cdcu_awake")
+
+    @property
+    def is_on(self) -> bool | None:
+        return self.data.cdcu_awake
+
+
+class XPengDcdcActive(XPengBinaryBase):
+    """Whether the HV-to-12V DC-DC converter is active."""
+
+    _attr_device_class = getattr(BinarySensorDeviceClass, "POWER", None)
+    _attr_icon = "mdi:car-battery"
+
+    def __init__(self, coordinator: Any, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "dcdc_active")
+
+    @property
+    def is_on(self) -> bool | None:
+        return self.data.dcdc_active
+
+
+class XPengGbAlarm(XPengBinaryBase):
+    """Whether a GB/T 32960 vehicle or battery alarm is active."""
+
+    _attr_device_class = getattr(BinarySensorDeviceClass, "PROBLEM", None)
+    _attr_icon = "mdi:alert-octagon"
+
+    def __init__(self, coordinator: Any, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "gb_alarm")
+
+    @property
+    def is_on(self) -> bool | None:
+        return self.data.gb_alarm
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs: dict[str, Any] = {}
+        if self.data.gb_alarm_level is not None:
+            attrs["alarm_level"] = self.data.gb_alarm_level
+        if self.data.gb_alarm_flags is not None:
+            attrs["alarm_flags"] = self.data.gb_alarm_flags
+        return attrs

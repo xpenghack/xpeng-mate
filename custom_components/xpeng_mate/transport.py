@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import sqlite3
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -203,6 +204,204 @@ def extract_raw_telemetry(raw: Mapping[str, object]) -> dict[str, object]:
     return out
 
 
+def _signed_float(value: object) -> float | None:
+    if not _is_finite_number(value):
+        return None
+    return float(value)  # type: ignore[arg-type]
+
+
+def _signed_int(value: object) -> int | None:
+    if not _is_finite_number(value):
+        return None
+    return int(round(float(value)))  # type: ignore[arg-type]
+
+
+def _bool_any(value: object) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    return _strict_bool_01(value)
+
+
+def _merge_raw_json_into(out: dict[str, object], raw_json_str: object) -> bool:
+    """Merge cloud ``st=19`` fields from ``raw_json`` into ``out`` without overwriting.
+
+    Returns True if ``raw_json`` looked like a full cloud ``st=19`` payload.
+    """
+    if not raw_json_str or not isinstance(raw_json_str, str):
+        return False
+    try:
+        raw = json.loads(raw_json_str)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(raw, dict):
+        return False
+    has_cloud = isinstance(raw.get("instant"), dict)
+    inst = raw.get("instant") if has_cloud else raw
+    chg = inst.get("charge") if isinstance(inst.get("charge"), dict) else {}
+    hvac = inst.get("hvac") if isinstance(inst.get("hvac"), dict) else {}
+    gun = chg.get("charge_gun_status")
+    if "plugStatus" not in out and isinstance(gun, (int, float)) and not isinstance(gun, bool):
+        out["plugStatus"] = 1 if gun > 0 else 0
+    hvac_temp = hvac.get("hvac_temp")
+    if "acTemperature" not in out and isinstance(hvac_temp, (int, float)) and not isinstance(hvac_temp, bool):
+        out["acTemperature"] = float(hvac_temp)
+    inter = raw.get("interval") if isinstance(raw.get("interval"), dict) else {}
+    drv = inter.get("drive") if isinstance(inter.get("drive"), dict) else {}
+    glat = drv.get("latitude")
+    glon = drv.get("longitude")
+    if (
+        "gcj02_latitude" not in out
+        and drv.get("coordType") == 2
+        and drv.get("coordValid") != 0
+        and isinstance(glat, (int, float))
+        and isinstance(glon, (int, float))
+        and not isinstance(glat, bool)
+        and not isinstance(glon, bool)
+        and (glat != 0 or glon != 0)
+    ):
+        out["gcj02_latitude"] = round(float(glat), 6)
+        out["gcj02_longitude"] = round(float(glon), 6)
+    for key, value in extract_raw_telemetry(raw).items():
+        if key not in out:
+            out[key] = value
+    return has_cloud
+
+
+def _merge_local_bms(
+    conn: sqlite3.Connection,
+    out: dict[str, object],
+    vin: str | None,
+    *,
+    stale_timeout_s: float = 120.0,
+) -> None:
+    """Overlay latest ``local_bms_samples`` (T4G / GB32960) with 2-min stale zeroing."""
+    has_tbl = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_bms_samples'"
+    ).fetchone()
+    if not has_tbl:
+        return
+    if vin:
+        bms = conn.execute(
+            "SELECT * FROM local_bms_samples WHERE vin = ? ORDER BY observed_at DESC LIMIT 1",
+            (vin,),
+        ).fetchone()
+    else:
+        bms = conn.execute(
+            "SELECT * FROM local_bms_samples ORDER BY observed_at DESC LIMIT 1"
+        ).fetchone()
+    if bms is None:
+        return
+
+    keys = set(bms.keys())
+    raw: dict[str, object] = {}
+    if "raw_json" in keys and bms["raw_json"]:
+        try:
+            parsed = json.loads(bms["raw_json"])
+            if isinstance(parsed, dict):
+                raw = parsed
+        except (TypeError, ValueError):
+            raw = {}
+
+    obs_ts = _nonneg_float(bms["observed_at"]) if "observed_at" in keys else None
+    if obs_ts is not None:
+        out["bms_observed_at"] = obs_ts
+
+    gb_ts = raw.get("gb_ts")
+    if isinstance(gb_ts, str) and gb_ts:
+        out["gb_ts"] = gb_ts
+
+    raw_stale = _bool_any(raw.get("gb_stale"))
+    age_stale = (
+        obs_ts is not None
+        and stale_timeout_s > 0
+        and (time.time() - obs_ts) >= stale_timeout_s
+    )
+    is_stale = bool(raw_stale) or age_stale
+    out["gb_stale"] = is_stale
+
+    pack_v = _nonneg_float(bms["pack_volt"]) if "pack_volt" in keys else None
+    if pack_v is None:
+        pack_v = _nonneg_float(raw.get("pack_volt"))
+    if pack_v is not None:
+        out["pack_voltage"] = round(pack_v, 1)
+
+    pack_i = _signed_float(bms["pack_current"]) if "pack_current" in keys else None
+    if pack_i is None:
+        pack_i = _signed_float(raw.get("pack_current"))
+
+    pack_kw = _signed_float(raw.get("pack_power_kw"))
+    if pack_kw is None and pack_v is not None and pack_i is not None:
+        pack_kw = round((pack_v * pack_i) / 1000.0, 2)
+
+    speed_kmh = _nonneg_float(raw.get("speed_kmh"))
+    dcdc_on = _bool_any(raw.get("dcdc_on"))
+    t4g_charging = _bool_any(raw.get("charging"))
+
+    if is_stale:
+        if pack_i is not None or pack_v is not None:
+            out["pack_current"] = 0.0
+            out["pack_power_kw"] = 0.0
+        if speed_kmh is not None or pack_v is not None:
+            out["vehicle_speed_kmh"] = 0.0
+        if dcdc_on is not None or pack_v is not None:
+            out["dcdc_active"] = False
+    else:
+        if pack_i is not None:
+            out["pack_current"] = round(pack_i, 1)
+        if pack_kw is not None:
+            out["pack_power_kw"] = round(pack_kw, 2)
+        if speed_kmh is not None:
+            out["vehicle_speed_kmh"] = round(speed_kmh, 1)
+        if dcdc_on is not None:
+            out["dcdc_active"] = dcdc_on
+        if t4g_charging is True and pack_kw is not None:
+            out["charge_power_kw"] = round(abs(pack_kw), 2)
+            if pack_v is not None:
+                out["charge_voltage"] = round(pack_v, 1)
+            if pack_i is not None:
+                out["charge_current"] = round(abs(pack_i), 1)
+
+    for src_col, dst_key, fn in (
+        ("cell_max_mv", "cell_max_mv", _nonneg_int),
+        ("cell_min_mv", "cell_min_mv", _nonneg_int),
+        ("cell_diff_mv", "cell_diff_mv", _nonneg_int),
+        ("temp_max_c", "battery_temp_max_c", _signed_float),
+        ("temp_min_c", "battery_temp_min_c", _signed_float),
+        ("insulation_kohm", "insulation_kohm", _nonneg_int),
+    ):
+        if src_col in keys and bms[src_col] is not None:
+            val = fn(bms[src_col])
+            if val is not None:
+                out[dst_key] = val
+
+    for raw_key, dst_key, fn in (
+        ("motor_temp_c", "motor_temp_c", _signed_float),
+        ("motor_ctrl_temp_c", "motor_ctrl_temp_c", _signed_float),
+        ("t4g_rsrp", "t4g_rsrp", _signed_int),
+        ("t4g_rssi", "t4g_rssi", _signed_int),
+        ("t4g_net_type", "t4g_net_type", _nonneg_int),
+        ("t4g_temp_c", "t4g_temp_c", _signed_float),
+        ("t4g_pa_temp_c", "t4g_pa_temp_c", _signed_float),
+        ("t4g_mem_avail_kb", "t4g_mem_avail_kb", _nonneg_int),
+        ("t4g_rmnet5_kb", "t4g_rmnet5_kb", _nonneg_int),
+    ):
+        if raw_key in raw and raw[raw_key] is not None:
+            val = fn(raw[raw_key])
+            if val is not None:
+                out[dst_key] = val
+
+    cdcu_awake = _bool_any(raw.get("cdcu_awake"))
+    if cdcu_awake is not None:
+        out["cdcu_awake"] = cdcu_awake
+
+    alarm_level = _nonneg_int(raw.get("alarm_level"))
+    alarm_flags = _nonneg_int(raw.get("alarm_flags"))
+    if alarm_level is not None or alarm_flags is not None:
+        out["gb_alarm_level"] = alarm_level or 0
+        out["gb_alarm_flags"] = alarm_flags or 0
+        out["gb_alarm"] = bool((alarm_level or 0) > 0 or (alarm_flags or 0) > 0)
+
+
 class NoVerifiedTransportError(RuntimeError):
     """No verified transport is injected; network access is disabled.
 
@@ -351,38 +550,30 @@ class SqliteBridgeTransport:
                 if col_mileage is not None:
                     out["total_mileage"] = col_mileage
             if "raw_json" in keys and row["raw_json"]:
-                try:
-                    raw = json.loads(row["raw_json"])
-                except (TypeError, ValueError):
-                    raw = None
-                if isinstance(raw, dict):
-                    inst = raw.get("instant") if isinstance(raw.get("instant"), dict) else raw
-                    chg = inst.get("charge") if isinstance(inst.get("charge"), dict) else {}
-                    hvac = inst.get("hvac") if isinstance(inst.get("hvac"), dict) else {}
-                    gun = chg.get("charge_gun_status")
-                    if isinstance(gun, (int, float)) and not isinstance(gun, bool):
-                        out["plugStatus"] = 1 if gun > 0 else 0
-                    hvac_temp = hvac.get("hvac_temp")
-                    if isinstance(hvac_temp, (int, float)) and not isinstance(hvac_temp, bool):
-                        out["acTemperature"] = float(hvac_temp)
-                    inter = raw.get("interval") if isinstance(raw.get("interval"), dict) else {}
-                    drv = inter.get("drive") if isinstance(inter.get("drive"), dict) else {}
-                    glat = drv.get("latitude")
-                    glon = drv.get("longitude")
-                    if (
-                        drv.get("coordType") == 2
-                        and drv.get("coordValid") != 0
-                        and isinstance(glat, (int, float))
-                        and isinstance(glon, (int, float))
-                        and not isinstance(glat, bool)
-                        and not isinstance(glon, bool)
-                        and (glat != 0 or glon != 0)
-                    ):
-                        out["gcj02_latitude"] = round(float(glat), 6)
-                        out["gcj02_longitude"] = round(float(glon), 6)
-                    for key, value in extract_raw_telemetry(raw).items():
-                        if key not in out:
-                            out[key] = value
+                has_cloud = _merge_raw_json_into(out, row["raw_json"])
+                if not has_cloud:
+                    # Latest row came from local/T4G ingest; backfill cloud-only
+                    # st=19 fields (cabin temp, doors/windows/sentry/plug) from
+                    # the newest cloud row so HA restarts never lose them.
+                    row_vin = row["vin"] if "vin" in keys else self._vin
+                    if row_vin and "vin" in cols:
+                        cloud_row = conn.execute(
+                            "SELECT raw_json FROM vehicle_states "
+                            "WHERE vin = ? AND raw_json LIKE '%\"instant\"%' "
+                            "ORDER BY observed_at DESC LIMIT 1",
+                            (row_vin,),
+                        ).fetchone()
+                    else:
+                        cloud_row = conn.execute(
+                            "SELECT raw_json FROM vehicle_states "
+                            "WHERE raw_json LIKE '%\"instant\"%' "
+                            "ORDER BY observed_at DESC LIMIT 1"
+                        ).fetchone()
+                    if cloud_row is not None and cloud_row["raw_json"]:
+                        _merge_raw_json_into(out, cloud_row["raw_json"])
+
+            eff_vin = (row["vin"] if "vin" in keys and row["vin"] else self._vin)
+            _merge_local_bms(conn, out, eff_vin)
             return out
         except sqlite3.Error as exc:
             _LOGGER.warning("SqliteBridgeTransport read failed: %s", exc)

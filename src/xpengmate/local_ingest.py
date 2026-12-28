@@ -136,6 +136,7 @@ def ingest_local_payload(
     payload: Mapping[str, Any],
     *,
     min_interval_s: float = 1800.0,
+    default_vin: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Validate, sanitize, and persist a local vehicle telemetry snapshot."""
     if not isinstance(payload, Mapping):
@@ -143,6 +144,26 @@ def ingest_local_payload(
 
     raw_vin = _first_present(payload, "vin", "device_id")
     vin = str(raw_vin).strip() if raw_vin is not None else ""
+    if not (4 <= len(vin) <= 32):
+        # Privacy-preserving T4G mode (include_vin=false): bind to default_vin,
+        # or auto-bind to the sole existing vehicle in the SQLite DB so cloud
+        # and T4G streams merge onto one canonical vehicle without duplicating.
+        fallback_vin = (default_vin or "").strip()
+        if 4 <= len(fallback_vin) <= 32:
+            vin = fallback_vin
+        else:
+            probe_db = Database(db_path)
+            try:
+                existing = probe_db.vehicles()
+                if len(existing) == 1:
+                    vin = str(existing[0]["vin"])
+            finally:
+                probe_db.close()
+        if not (4 <= len(vin) <= 32):
+            veh_alias = _first_present(payload, "vehicle")
+            alias_s = str(veh_alias).strip() if veh_alias is not None else ""
+            if 4 <= len(alias_s) <= 32:
+                vin = alias_s
     if not (4 <= len(vin) <= 32):
         raise ValueError("vin (or device_id) must be 4..32 characters")
 
@@ -210,9 +231,12 @@ def ingest_local_payload(
         bms_sample[k] is not None
         for k in (
             "soh_display", "soh_calc", "soh_nvm", "cell_diff_mv",
-            "pack_volt", "insulation_kohm", "volt_12v", "soc_12v",
+            "pack_volt", "pack_current", "insulation_kohm", "volt_12v", "soc_12v",
             "emmc_life", "dtc_active_count",
         )
+    ) or any(
+        k in payload
+        for k in ("cdcu_awake", "dcdc_on", "t4g_rsrp", "t4g_temp_c", "gb_stale", "gb_ts")
     )
     has_state_fields = any(
         v is not None
@@ -249,32 +273,54 @@ def ingest_local_payload(
                     if same_soc and same_odo and same_chg:
                         skip_state = True
             if not skip_state:
+                # Preserve cloud-only snapshot fields (range, lock, HVAC) when
+                # T4G/local payload omits them, so latest vehicle_states stays
+                # complete across HA restarts.
+                eff_odo = odometer_km if odometer_km is not None else (prev_state["total_mileage"] if prev_state is not None else None)
+                eff_range = available_distance if available_distance is not None else (prev_state["available_distance"] if prev_state is not None else None)
+                eff_soc = soc_hv if soc_hv is not None else (prev_state["battery_soc"] if prev_state is not None else None)
+                eff_chg = charging if charging is not None else (prev_state["charging"] if prev_state is not None else None)
+                eff_lock = locked if locked is not None else (prev_state["driver_door_lock_st"] if prev_state is not None else None)
+                eff_hvac = hvac_on if hvac_on is not None else (prev_state["hvac_on"] if prev_state is not None else None)
+                eff_lat = latitude if latitude is not None else (prev_state["latitude"] if prev_state is not None else None)
+                eff_lon = longitude if longitude is not None else (prev_state["longitude"] if prev_state is not None else None)
                 db.add_state(
                     vin,
                     VehicleState(
-                        total_mileage=odometer_km,
-                        available_distance=available_distance,
-                        battery_soc=soc_hv,
-                        fast_charge_port_status=1 if charging == 1 else (0 if charging == 0 else None),
-                        driver_door_lock_st=locked,
-                        hvac_on=hvac_on,
-                        latitude=latitude,
-                        longitude=longitude,
+                        total_mileage=eff_odo,
+                        available_distance=eff_range,
+                        battery_soc=eff_soc,
+                        fast_charge_port_status=1 if eff_chg == 1 else (0 if eff_chg == 0 else None),
+                        driver_door_lock_st=eff_lock,
+                        hvac_on=eff_hvac,
+                        latitude=eff_lat,
+                        longitude=eff_lon,
                         raw={"source": source, **dict(payload)},
                     ),
                     observed_at=observed_at,
                 )
+                if prev_state is not None and not has_tires:
+                    prev_tires = {
+                        c: prev_state[c]
+                        for c in ("tire_fl", "tire_fr", "tire_rl", "tire_rr")
+                        if prev_state[c] is not None
+                    }
+                    if prev_tires:
+                        db.add_tire_reading(vin, prev_tires, observed_at=prev_state["tire_updated_at"] or observed_at)
                 state_inserted = True
 
         if has_tires:
             db.add_tire_reading(vin, tires, observed_at=observed_at)
 
         if has_bms_fields:
+            # T4G daemon already performs edge deduplication and 60s throttling,
+            # so use a 60s floor for xp-t4g-node rather than 1800s.
+            eff_bms_interval = min(min_interval_s, 60.0) if source == "xp-t4g-node" else min_interval_s
             bms_inserted, bms_deduped = db.add_local_bms_sample(
                 vin,
                 bms_sample,
                 observed_at=observed_at,
-                min_interval_s=min_interval_s,
+                min_interval_s=eff_bms_interval,
                 force=force,
             )
 

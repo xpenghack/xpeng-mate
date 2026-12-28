@@ -192,8 +192,8 @@ class TestOfflineSetup:
         registry = er.async_get(hass)
         entries = er.async_entries_for_config_entry(registry, entry.entry_id)
         domains = sorted(e.domain for e in entries)
-        assert domains.count("sensor") == 12
-        assert domains.count("binary_sensor") == 7
+        assert domains.count("sensor") == 22
+        assert domains.count("binary_sensor") == 10
         assert domains.count("device_tracker") == 1
         assert domains.count("lock") == 1
         assert domains.count("climate") == 1

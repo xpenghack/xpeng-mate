@@ -31,6 +31,8 @@ _INT_COLUMNS = frozenset({
     "cell_max_mv", "cell_min_mv", "cell_diff_mv", "insulation_kohm",
     "soc_12v", "charge_ah_total", "discharge_ah_total", "battery_life_s",
     "emmc_life", "tmcu_storage_life", "dtc_active_count",
+    "cell_count", "cell_max_idx", "cell_min_idx", "probe_count",
+    "temp_max_idx", "temp_min_idx",
 })
 _REAL_COLUMNS = frozenset({
     "total_mileage", "available_distance", "battery_soc", "observed_at",
@@ -43,6 +45,7 @@ _REAL_COLUMNS = frozenset({
     "recycled_energy", "drive_mileage", "consumption", "avg_power",
     "odometer_km", "soc_hv", "soh_display", "soh_calc", "soh_nvm",
     "temp_max_c", "temp_min_c", "pack_volt", "pack_current", "volt_12v",
+    "cell_mean_mv", "cell_std_mv",
 })
 
 
@@ -111,6 +114,14 @@ TABLE_SPECS: Tuple[TableSpec, ...] = (
          "pack_current", "insulation_kohm", "volt_12v", "soc_12v",
          "charge_ah_total", "discharge_ah_total", "battery_life_s",
          "emmc_life", "tmcu_storage_life", "dtc_active_count"),
+        ("vin", "observed_at"), "observed_at"),
+    TableSpec(
+        "gb32960_cell_snapshots",
+        ("vin", "observed_at", "gb_ts", "soc_hv", "pack_volt", "pack_current",
+         "charging", "cell_count", "cell_max_mv", "cell_max_idx",
+         "cell_min_mv", "cell_min_idx", "cell_diff_mv", "cell_mean_mv",
+         "cell_std_mv", "probe_count", "temp_max_c", "temp_max_idx",
+         "temp_min_c", "temp_min_idx"),
         ("vin", "observed_at"), "observed_at"),
 )
 

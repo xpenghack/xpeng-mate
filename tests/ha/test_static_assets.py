@@ -33,7 +33,7 @@ _PLATFORM_FILES = (
     "device_tracker",
 )
 _KEY_RE = re.compile(
-    r'_attr_translation_key = "([a-z_]+)"|super\(\)\.__init__\(coordinator, entry, "([a-z_]+)"\)'
+    r'_attr_translation_key = "([a-z0-9_]+)"|super\(\)\.__init__\(coordinator, entry, "([a-z0-9_]+)"\)'
 )
 
 _CONTROL_SURFACE_RE = re.compile(

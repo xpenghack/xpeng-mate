@@ -42,6 +42,15 @@
       },
       "sentry_mode": {
         "name": "Sentry mode"
+      },
+      "cdcu_awake": {
+        "name": "Cockpit 8155 awake"
+      },
+      "dcdc_active": {
+        "name": "12V DC-DC active"
+      },
+      "gb_alarm": {
+        "name": "GB32960 alarm"
       }
     },
     "device_tracker": {
@@ -88,6 +97,36 @@
       },
       "charge_time_remaining": {
         "name": "Charge time remaining"
+      },
+      "pack_voltage": {
+        "name": "Pack voltage"
+      },
+      "pack_current": {
+        "name": "Pack current"
+      },
+      "pack_power": {
+        "name": "Pack power"
+      },
+      "vehicle_speed": {
+        "name": "Vehicle speed"
+      },
+      "cell_voltage_diff": {
+        "name": "Cell voltage spread"
+      },
+      "battery_temp_max": {
+        "name": "Battery max temperature"
+      },
+      "insulation_resistance": {
+        "name": "Insulation resistance"
+      },
+      "motor_temperature": {
+        "name": "Motor temperature"
+      },
+      "t4g_rsrp": {
+        "name": "T4G signal RSRP"
+      },
+      "t4g_temperature": {
+        "name": "T4G module temperature"
       }
     }
   },

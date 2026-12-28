@@ -29,10 +29,13 @@ from .status_merge import merge_status
 from .transport import (
     NoVerifiedTransportError,
     RequestTransport,
+    _bool_any,
     _cabin_temp,
     _cabin_temp_float,
     _nonneg_float,
     _nonneg_int,
+    _signed_float,
+    _signed_int,
     _strict_bool_01,
     extract_raw_telemetry,
 )
@@ -423,6 +426,36 @@ class XPengClient:
         vs.doors_open = _bool_field("doors_open")
         vs.windows_open = _bool_field("windows_open")
         vs.sentry_mode = _bool_field("sentry_mode")
+
+        # Merged local T4G / GB/T 32960 BMS & modem fields
+        vs.pack_voltage = _num_field("pack_voltage", _nonneg_float)
+        vs.pack_current = _num_field("pack_current", _signed_float)
+        vs.pack_power_kw = _num_field("pack_power_kw", _signed_float)
+        vs.vehicle_speed_kmh = _num_field("vehicle_speed_kmh", _nonneg_float)
+        vs.cell_max_mv = _num_field("cell_max_mv", _nonneg_int)
+        vs.cell_min_mv = _num_field("cell_min_mv", _nonneg_int)
+        vs.cell_diff_mv = _num_field("cell_diff_mv", _nonneg_int)
+        vs.battery_temp_max_c = _num_field("battery_temp_max_c", _signed_float)
+        vs.battery_temp_min_c = _num_field("battery_temp_min_c", _signed_float)
+        vs.insulation_kohm = _num_field("insulation_kohm", _nonneg_int)
+        vs.motor_temp_c = _num_field("motor_temp_c", _signed_float)
+        vs.motor_ctrl_temp_c = _num_field("motor_ctrl_temp_c", _signed_float)
+        vs.t4g_rsrp = _num_field("t4g_rsrp", _signed_int)
+        vs.t4g_rssi = _num_field("t4g_rssi", _signed_int)
+        vs.t4g_net_type = _num_field("t4g_net_type", _nonneg_int)
+        vs.t4g_temp_c = _num_field("t4g_temp_c", _signed_float)
+        vs.t4g_pa_temp_c = _num_field("t4g_pa_temp_c", _signed_float)
+        vs.t4g_mem_avail_kb = _num_field("t4g_mem_avail_kb", _nonneg_int)
+        vs.t4g_rmnet5_kb = _num_field("t4g_rmnet5_kb", _nonneg_int)
+        vs.cdcu_awake = _bool_any(data.get("cdcu_awake")) if "cdcu_awake" in data else None
+        vs.dcdc_active = _bool_any(data.get("dcdc_active")) if "dcdc_active" in data else None
+        vs.gb_alarm = _bool_any(data.get("gb_alarm")) if "gb_alarm" in data else None
+        vs.gb_alarm_level = _num_field("gb_alarm_level", _nonneg_int)
+        vs.gb_alarm_flags = _num_field("gb_alarm_flags", _nonneg_int)
+        gb_ts = data.get("gb_ts")
+        vs.gb_ts = gb_ts if isinstance(gb_ts, str) and gb_ts else None
+        vs.gb_stale = _bool_any(data.get("gb_stale")) if "gb_stale" in data else None
+        vs.bms_observed_at = _num_field("bms_observed_at", _nonneg_float)
 
         return vs
 

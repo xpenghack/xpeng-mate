@@ -42,6 +42,15 @@
       },
       "sentry_mode": {
         "name": "哨兵模式"
+      },
+      "cdcu_awake": {
+        "name": "座舱唤醒 (8155)"
+      },
+      "dcdc_active": {
+        "name": "12V 补电中 (DC-DC)"
+      },
+      "gb_alarm": {
+        "name": "国标告警"
       }
     },
     "device_tracker": {
@@ -88,6 +97,36 @@
       },
       "charge_time_remaining": {
         "name": "剩余充电时间"
+      },
+      "pack_voltage": {
+        "name": "电池包电压"
+      },
+      "pack_current": {
+        "name": "电池包电流"
+      },
+      "pack_power": {
+        "name": "充放电功率"
+      },
+      "vehicle_speed": {
+        "name": "实时车速"
+      },
+      "cell_voltage_diff": {
+        "name": "电芯压差"
+      },
+      "battery_temp_max": {
+        "name": "电芯最高温度"
+      },
+      "insulation_resistance": {
+        "name": "绝缘电阻"
+      },
+      "motor_temperature": {
+        "name": "电机温度"
+      },
+      "t4g_rsrp": {
+        "name": "T4G 信号 RSRP"
+      },
+      "t4g_temperature": {
+        "name": "T4G 模组温度"
       }
     }
   },

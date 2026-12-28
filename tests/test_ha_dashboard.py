@@ -37,6 +37,20 @@ EXPECTED_ENTITIES_TEMPLATE = (
     "binary_sensor.{p}_doors",
     "binary_sensor.{p}_windows",
     "binary_sensor.{p}_sentry_mode",
+    # Merged local T4G / GB32960 BMS & modem 13
+    "sensor.{p}_pack_voltage",
+    "sensor.{p}_pack_current",
+    "sensor.{p}_pack_power",
+    "sensor.{p}_vehicle_speed",
+    "sensor.{p}_cell_voltage_diff",
+    "sensor.{p}_battery_temp_max",
+    "sensor.{p}_insulation_resistance",
+    "sensor.{p}_motor_temperature",
+    "sensor.{p}_t4g_rsrp",
+    "sensor.{p}_t4g_temperature",
+    "binary_sensor.{p}_cdcu_awake",
+    "binary_sensor.{p}_dcdc_active",
+    "binary_sensor.{p}_gb_alarm",
 )
 
 
@@ -113,19 +127,19 @@ def test_all_23_entities_referenced_with_prefix(prefix: str) -> None:
     config = build_lovelace_dashboard(entity_prefix=prefix, storage_envelope=False)
     serialized = json.dumps(config, ensure_ascii=False)
     expected = [tpl.format(p=prefix) for tpl in EXPECTED_ENTITIES_TEMPLATE]
-    assert len(expected) == 23
+    assert len(expected) == 36
 
     for entity_id in expected:
         assert entity_id in serialized, f"missing entity in dashboard: {entity_id}"
 
-    # Verify diagnostics entities card lists all 23 entities with secondary_info
+    # Verify diagnostics entities card lists all 36 entities with secondary_info
     diagnostics = config["views"][2]
     entities_cards = [
         c for c in _walk_cards(diagnostics) if c["type"] == "entities"
     ]
     assert len(entities_cards) == 1
     rows = entities_cards[0]["entities"]
-    assert len(rows) == 23
+    assert len(rows) == 36
     assert [r["entity"] for r in rows] == expected
     assert all(r["secondary_info"] == "last-updated" for r in rows)
 
@@ -139,6 +153,7 @@ def test_teslamate_button_free_overview_and_dedicated_controls() -> None:
     assert overview_types == {
         "grid",
         "map",
+        "entities",
         "custom:button-card",
         "custom:mini-graph-card",
     }
@@ -173,9 +188,9 @@ def test_teslamate_button_free_overview_and_dedicated_controls() -> None:
     assert len(map_cards) == 1
     assert map_cards[0]["entities"] == ["device_tracker.xpeng_vehicle_vehicle_tracker"]
 
-    # Three calm 24h mini-graph cards on right column (SoC, range, cabin temp)
+    # Four calm 24h mini-graph cards on right column (SoC, range, cabin temp, cell diff)
     mini_graphs = [c for c in overview_cards if c["type"] == "custom:mini-graph-card"]
-    assert len(mini_graphs) == 3
+    assert len(mini_graphs) == 4
 
     # Dedicated controls view holds climate, lock, charging & 6 confirmed commands
     control_cards = _walk_cards(controls)

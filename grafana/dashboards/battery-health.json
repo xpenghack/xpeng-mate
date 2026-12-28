@@ -258,6 +258,39 @@
           "rawSql": "SELECT to_timestamp(observed_at) AS time, volt_12v, soc_12v FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND observed_at >= ${__from} / 1000.0 AND observed_at <= ${__to} / 1000.0 ORDER BY observed_at"
         }
       ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "高压电池包电压 / 电流 / 温极值 (T4G GB32960)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 32 },
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_timestamp(observed_at) AS time, pack_volt, pack_current, temp_max_c, temp_min_c FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND pack_volt IS NOT NULL AND observed_at >= ${__from} / 1000.0 AND observed_at <= ${__to} / 1000.0 ORDER BY observed_at"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "table",
+      "title": "150 节电芯一致性快照与最弱电芯追踪 (GB32960)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 32 },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT gb_ts, soc_hv, pack_volt, pack_current, cell_diff_mv, cell_std_mv, cell_min_idx, cell_min_mv, cell_max_idx, cell_max_mv, temp_min_c, temp_max_c FROM gb32960_cell_snapshots WHERE vin = ${vin:sqlstring} ORDER BY observed_at DESC LIMIT 50"
+        }
+      ]
     }
   ]
 }

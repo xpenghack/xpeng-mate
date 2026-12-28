@@ -15,9 +15,20 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE, UnitOfLength, UnitOfTemperature
 
 try:
-    from homeassistant.const import UnitOfPower, UnitOfTime
+    from homeassistant.const import (
+        SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+        UnitOfElectricCurrent,
+        UnitOfElectricPotential,
+        UnitOfPower,
+        UnitOfSpeed,
+        UnitOfTime,
+    )
 except ImportError:  # pragma: no cover - compatibility with minimal stubs
+    SIGNAL_STRENGTH_DECIBELS_MILLIWATT = None  # type: ignore[assignment]
+    UnitOfElectricCurrent = None  # type: ignore[assignment]
+    UnitOfElectricPotential = None  # type: ignore[assignment]
     UnitOfPower = None  # type: ignore[assignment]
+    UnitOfSpeed = None  # type: ignore[assignment]
     UnitOfTime = None  # type: ignore[assignment]
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -53,6 +64,16 @@ async def async_setup_entry(
             XPengTirePressureFRSensor(coordinator, entry),
             XPengTirePressureRLSensor(coordinator, entry),
             XPengTirePressureRRSensor(coordinator, entry),
+            XPengPackVoltageSensor(coordinator, entry),
+            XPengPackCurrentSensor(coordinator, entry),
+            XPengPackPowerSensor(coordinator, entry),
+            XPengVehicleSpeedSensor(coordinator, entry),
+            XPengCellVoltageDiffSensor(coordinator, entry),
+            XPengBatteryTempMaxSensor(coordinator, entry),
+            XPengInsulationResistanceSensor(coordinator, entry),
+            XPengMotorTemperatureSensor(coordinator, entry),
+            XPengT4gRsrpSensor(coordinator, entry),
+            XPengT4gTemperatureSensor(coordinator, entry),
         ]
     )
 
@@ -303,3 +324,250 @@ class XPengTirePressureRRSensor(XPengTirePressureSensor):
 
     def __init__(self, coordinator: Any, entry: ConfigEntry) -> None:
         super().__init__(coordinator, entry, "tire_rr", "tire_pressure_rr")
+
+
+class XPengPackVoltageSensor(XPengBaseSensor):
+    """High-voltage battery pack voltage (from local T4G / GB32960)."""
+
+    _attr_device_class = getattr(SensorDeviceClass, "VOLTAGE", None)
+    _attr_native_unit_of_measurement = (
+        UnitOfElectricPotential.VOLT if UnitOfElectricPotential is not None else "V"
+    )
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:lightning-bolt"
+
+    def __init__(self, coordinator: Any, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "pack_voltage")
+
+    @property
+    def native_value(self) -> float | None:
+        return self.data.pack_voltage
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs: dict[str, Any] = {}
+        if self.data.gb_ts:
+            attrs["gb_ts"] = self.data.gb_ts
+        if self.data.gb_stale is not None:
+            attrs["stale_zeroed"] = self.data.gb_stale
+        return attrs
+
+
+class XPengPackCurrentSensor(XPengBaseSensor):
+    """High-voltage battery pack current (auto-zeroed after 2 min stale)."""
+
+    _attr_device_class = getattr(SensorDeviceClass, "CURRENT", None)
+    _attr_native_unit_of_measurement = (
+        UnitOfElectricCurrent.AMPERE if UnitOfElectricCurrent is not None else "A"
+    )
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:current-dc"
+
+    def __init__(self, coordinator: Any, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "pack_current")
+
+    @property
+    def native_value(self) -> float | None:
+        return self.data.pack_current
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs: dict[str, Any] = {}
+        if self.data.gb_ts:
+            attrs["gb_ts"] = self.data.gb_ts
+        if self.data.gb_stale is not None:
+            attrs["stale_zeroed"] = self.data.gb_stale
+        return attrs
+
+
+class XPengPackPowerSensor(XPengBaseSensor):
+    """Instantaneous HV pack power in kW (auto-zeroed after 2 min stale)."""
+
+    _attr_device_class = getattr(SensorDeviceClass, "POWER", None)
+    _attr_native_unit_of_measurement = (
+        UnitOfPower.KILO_WATT if UnitOfPower is not None else "kW"
+    )
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:flash-outline"
+
+    def __init__(self, coordinator: Any, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "pack_power")
+
+    @property
+    def native_value(self) -> float | None:
+        return self.data.pack_power_kw
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs: dict[str, Any] = {}
+        if self.data.gb_ts:
+            attrs["gb_ts"] = self.data.gb_ts
+        if self.data.gb_stale is not None:
+            attrs["stale_zeroed"] = self.data.gb_stale
+        return attrs
+
+
+class XPengVehicleSpeedSensor(XPengBaseSensor):
+    """Vehicle speed in km/h (auto-zeroed after 2 min stale)."""
+
+    _attr_device_class = getattr(SensorDeviceClass, "SPEED", None)
+    _attr_native_unit_of_measurement = (
+        UnitOfSpeed.KILOMETERS_PER_HOUR if UnitOfSpeed is not None else "km/h"
+    )
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:speedometer"
+
+    def __init__(self, coordinator: Any, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "vehicle_speed")
+
+    @property
+    def native_value(self) -> float | None:
+        return self.data.vehicle_speed_kmh
+
+
+class XPengCellVoltageDiffSensor(XPengBaseSensor):
+    """Battery pack max-min cell voltage spread in mV."""
+
+    _attr_device_class = getattr(SensorDeviceClass, "VOLTAGE", None)
+    _attr_native_unit_of_measurement = (
+        getattr(UnitOfElectricPotential, "MILLIVOLT", "mV")
+        if UnitOfElectricPotential is not None
+        else "mV"
+    )
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:battery-heart-variant"
+
+    def __init__(self, coordinator: Any, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "cell_voltage_diff")
+
+    @property
+    def native_value(self) -> int | None:
+        return self.data.cell_diff_mv
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs: dict[str, Any] = {}
+        if self.data.cell_max_mv is not None:
+            attrs["cell_max_mv"] = self.data.cell_max_mv
+        if self.data.cell_min_mv is not None:
+            attrs["cell_min_mv"] = self.data.cell_min_mv
+        if self.data.gb_ts:
+            attrs["gb_ts"] = self.data.gb_ts
+        return attrs
+
+
+class XPengBatteryTempMaxSensor(XPengBaseSensor):
+    """Battery pack maximum cell probe temperature."""
+
+    _attr_device_class = getattr(SensorDeviceClass, "TEMPERATURE", None)
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:thermometer-high"
+
+    def __init__(self, coordinator: Any, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "battery_temp_max")
+
+    @property
+    def native_value(self) -> float | None:
+        return self.data.battery_temp_max_c
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs: dict[str, Any] = {}
+        if self.data.battery_temp_min_c is not None:
+            attrs["temp_min_c"] = self.data.battery_temp_min_c
+        return attrs
+
+
+class XPengInsulationResistanceSensor(XPengBaseSensor):
+    """HV pack insulation resistance in kOhm."""
+
+    _attr_native_unit_of_measurement = "kΩ"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:omega"
+
+    def __init__(self, coordinator: Any, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "insulation_resistance")
+
+    @property
+    def native_value(self) -> int | None:
+        return self.data.insulation_kohm
+
+
+class XPengMotorTemperatureSensor(XPengBaseSensor):
+    """Drive motor temperature (controller temp in attributes)."""
+
+    _attr_device_class = getattr(SensorDeviceClass, "TEMPERATURE", None)
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:engine"
+
+    def __init__(self, coordinator: Any, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "motor_temperature")
+
+    @property
+    def native_value(self) -> float | None:
+        return self.data.motor_temp_c
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs: dict[str, Any] = {}
+        if self.data.motor_ctrl_temp_c is not None:
+            attrs["motor_ctrl_temp_c"] = self.data.motor_ctrl_temp_c
+        return attrs
+
+
+class XPengT4gRsrpSensor(XPengBaseSensor):
+    """T4G cellular RSRP signal strength in dBm."""
+
+    _attr_device_class = getattr(SensorDeviceClass, "SIGNAL_STRENGTH", None)
+    _attr_native_unit_of_measurement = (
+        SIGNAL_STRENGTH_DECIBELS_MILLIWATT
+        if SIGNAL_STRENGTH_DECIBELS_MILLIWATT is not None
+        else "dBm"
+    )
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:signal-cellular-3"
+
+    def __init__(self, coordinator: Any, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "t4g_rsrp")
+
+    @property
+    def native_value(self) -> int | None:
+        return self.data.t4g_rsrp
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs: dict[str, Any] = {}
+        if self.data.t4g_rssi is not None:
+            attrs["rssi"] = self.data.t4g_rssi
+        if self.data.t4g_net_type is not None:
+            attrs["net_type"] = self.data.t4g_net_type
+        return attrs
+
+
+class XPengT4gTemperatureSensor(XPengBaseSensor):
+    """T4G modem SoC temperature (PA temp / free RAM in attributes)."""
+
+    _attr_device_class = getattr(SensorDeviceClass, "TEMPERATURE", None)
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:chip"
+
+    def __init__(self, coordinator: Any, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "t4g_temperature")
+
+    @property
+    def native_value(self) -> float | None:
+        return self.data.t4g_temp_c
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs: dict[str, Any] = {}
+        if self.data.t4g_pa_temp_c is not None:
+            attrs["pa_temp_c"] = self.data.t4g_pa_temp_c
+        if self.data.t4g_mem_avail_kb is not None:
+            attrs["mem_avail_kb"] = self.data.t4g_mem_avail_kb
+        if self.data.t4g_rmnet5_kb is not None:
+            attrs["rmnet5_kb"] = self.data.t4g_rmnet5_kb
+        return attrs

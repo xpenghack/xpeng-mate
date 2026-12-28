@@ -575,8 +575,8 @@ class TestRichHAEntities(unittest.TestCase):
         asyncio.run(self.bs_mod.async_setup_entry(hass, entry, binaries.extend))
         asyncio.run(self.dt_mod.async_setup_entry(hass, entry, trackers.extend))
 
-        self.assertEqual(len(sensors), 12)
-        self.assertEqual(len(binaries), 7)
+        self.assertEqual(len(sensors), 22)
+        self.assertEqual(len(binaries), 10)
         self.assertEqual(len(trackers), 1)
 
     def test_climate_remains_compatible(self):
