@@ -77,6 +77,7 @@ class TestManifestAndHacs(unittest.TestCase):
         hacs = _load(REPO_ROOT / "hacs.json")
         self.assertEqual(hacs["name"], "XPengMate")
         self.assertNotIn("homeassistant", hacs)
+        self.assertNotIn("render_readme", hacs)
 
 
 class TestTranslations(unittest.TestCase):
