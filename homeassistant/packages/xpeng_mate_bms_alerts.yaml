@@ -1,0 +1,76 @@
+# XPengMate 融合 BMS / 充电实用提醒包（Clean-Room 模板）
+# 全部基于 `custom_components/xpeng_mate` 统一实体（前缀 `xpeng_vehicle`）
+# 放入 Home Assistant `config/packages/` 并把占位通知服务改为你自己的通知渠道即可启用。
+
+automation:
+  - id: xpeng_mate_gb_alarm_notify
+    alias: "小鹏汽车：国标 BMS/整车告警提醒"
+    description: "T4G 国标 0x07 报警触发时立即推送 HA 持久通知（可按需追加移动/IM 通知）。"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.xpeng_vehicle_gb32960_alarm
+        to: "on"
+    actions:
+      - action: persistent_notification.create
+        data:
+          notification_id: xpeng_mate_gb_alarm
+          title: "小鹏汽车国标告警"
+          message: >-
+            报警等级={{ state_attr('binary_sensor.xpeng_vehicle_gb32960_alarm', 'alarm_level') | default(0) }}，
+            SOC={{ states('sensor.xpeng_vehicle_battery_level') }}%，
+            总压={{ states('sensor.xpeng_vehicle_pack_voltage') }}V，
+            压差={{ states('sensor.xpeng_vehicle_cell_voltage_spread') }}mV，
+            最高温={{ states('sensor.xpeng_vehicle_battery_max_temperature') }}°C，
+            绝缘={{ states('sensor.xpeng_vehicle_insulation_resistance') }}kΩ
+
+  - id: xpeng_mate_cell_diff_high_notify
+    alias: "小鹏汽车：电芯压差偏大提醒（>50mV）"
+    description: "单体电芯压差连续 3 分钟超过 50mV 时推送提醒，12 小时内不重复打扰。"
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.xpeng_vehicle_cell_voltage_spread
+        above: 50
+        for: "00:03:00"
+    conditions:
+      - condition: template
+        value_template: >-
+          {% set last = state_attr('automation.xiao_peng_qi_che_dian_xin_ya_chai_pian_da_ti_xing_50mv', 'last_triggered') %}
+          {{ last is none or (as_timestamp(now()) - as_timestamp(last)) > 43200 }}
+    actions:
+      - action: persistent_notification.create
+        data:
+          notification_id: xpeng_mate_cell_diff_high
+          title: "小鹏汽车电芯压差提醒"
+          message: >-
+            当前压差 {{ states('sensor.xpeng_vehicle_cell_voltage_spread') }} mV
+            （最高 {{ state_attr('sensor.xpeng_vehicle_cell_voltage_spread', 'cell_max_mv') }} mV /
+            最低 {{ state_attr('sensor.xpeng_vehicle_cell_voltage_spread', 'cell_min_mv') }} mV），
+            SOC={{ states('sensor.xpeng_vehicle_battery_level') }}%，建议下次满充均衡或在 /bms 查看 150 电芯明细。
+
+  - id: xpeng_mate_charge_complete_notify
+    alias: "小鹏汽车：充电结束车况汇总提醒"
+    description: "充电结束且电量达到 80% 以上时生成一次电量、续航与电芯一致性汇总。"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.xpeng_vehicle_charging
+        from: "on"
+        to: "off"
+        for: "00:02:00"
+    conditions:
+      - condition: numeric_state
+        entity_id: sensor.xpeng_vehicle_battery_level
+        above: 79
+    actions:
+      - action: persistent_notification.create
+        data:
+          notification_id: xpeng_mate_charge_complete
+          title: "小鹏汽车充电完成"
+          message: >-
+            电量 {{ states('sensor.xpeng_vehicle_battery_level') }}%（续航 {{ states('sensor.xpeng_vehicle_remaining_range') }} km），
+            总压 {{ states('sensor.xpeng_vehicle_pack_voltage') }} V，
+            电芯压差 {{ states('sensor.xpeng_vehicle_cell_voltage_spread') }} mV，
+            电芯最高温 {{ states('sensor.xpeng_vehicle_battery_max_temperature') }} °C，
+            绝缘电阻 {{ states('sensor.xpeng_vehicle_insulation_resistance') }} kΩ。
