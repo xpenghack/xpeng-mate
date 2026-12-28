@@ -42,15 +42,15 @@ EXPECTED_ENTITIES_TEMPLATE = (
     "sensor.{p}_pack_current",
     "sensor.{p}_pack_power",
     "sensor.{p}_vehicle_speed",
-    "sensor.{p}_cell_voltage_diff",
-    "sensor.{p}_battery_temp_max",
+    "sensor.{p}_cell_voltage_spread",
+    "sensor.{p}_battery_max_temperature",
     "sensor.{p}_insulation_resistance",
     "sensor.{p}_motor_temperature",
-    "sensor.{p}_t4g_rsrp",
-    "sensor.{p}_t4g_temperature",
-    "binary_sensor.{p}_cdcu_awake",
-    "binary_sensor.{p}_dcdc_active",
-    "binary_sensor.{p}_gb_alarm",
+    "sensor.{p}_t4g_signal_rsrp",
+    "sensor.{p}_t4g_module_temperature",
+    "binary_sensor.{p}_cockpit_8155_awake",
+    "binary_sensor.{p}_12v_dc_dc_active",
+    "binary_sensor.{p}_gb32960_alarm",
 )
 
 

@@ -100,15 +100,15 @@ def _entities(prefix: str) -> dict[str, str]:
         "pack_current": f"sensor.{p}_pack_current",
         "pack_power": f"sensor.{p}_pack_power",
         "vehicle_speed": f"sensor.{p}_vehicle_speed",
-        "cell_voltage_diff": f"sensor.{p}_cell_voltage_diff",
-        "battery_temp_max": f"sensor.{p}_battery_temp_max",
+        "cell_voltage_diff": f"sensor.{p}_cell_voltage_spread",
+        "battery_temp_max": f"sensor.{p}_battery_max_temperature",
         "insulation_resistance": f"sensor.{p}_insulation_resistance",
         "motor_temperature": f"sensor.{p}_motor_temperature",
-        "t4g_rsrp": f"sensor.{p}_t4g_rsrp",
-        "t4g_temperature": f"sensor.{p}_t4g_temperature",
-        "cdcu_awake": f"binary_sensor.{p}_cdcu_awake",
-        "dcdc_active": f"binary_sensor.{p}_dcdc_active",
-        "gb_alarm": f"binary_sensor.{p}_gb_alarm",
+        "t4g_rsrp": f"sensor.{p}_t4g_signal_rsrp",
+        "t4g_temperature": f"sensor.{p}_t4g_module_temperature",
+        "cdcu_awake": f"binary_sensor.{p}_cockpit_8155_awake",
+        "dcdc_active": f"binary_sensor.{p}_12v_dc_dc_active",
+        "gb_alarm": f"binary_sensor.{p}_gb32960_alarm",
     }
 
 
