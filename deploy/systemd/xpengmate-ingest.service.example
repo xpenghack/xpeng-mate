@@ -1,0 +1,27 @@
+[Unit]
+Description=XPengMate Web Dashboard & Local Vehicle Ingest Server (T4G / G6 Hub)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=xpengmate
+Group=xpengmate
+UMask=0022
+WorkingDirectory=/opt/xpeng-mate
+EnvironmentFile=/etc/xpengmate/ingest.env
+ExecStart=/usr/bin/python3 /opt/xpeng-mate/run_live_poll.py \
+  --db /var/lib/xpengmate/xpengmate.db \
+  serve --host 0.0.0.0 --port 8088 --redact \
+  --piggyback-cloud-env /etc/xpengmate/cloud.env \
+  --piggyback-geofence-file /etc/xpengmate/geofences.json \
+  --piggyback-park-cooldown 21600 \
+  --piggyback-active-cooldown 300 \
+  --want-openvpn-file /run/xpeng-want-openvpn
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
