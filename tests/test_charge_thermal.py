@@ -684,18 +684,40 @@ class TestDatabaseIntegrationAndBoundary(unittest.TestCase):
         ]
         self.assertEqual(conn_refs, [], f"charge_thermal.py must never access _conn: {conn_refs}")
 
-        stdlib = set(sys.stdlib_module_names)
+        stdlib = getattr(sys, "stdlib_module_names", None)
+        if stdlib is not None:
+            is_stdlib = lambda mod: mod in stdlib
+        else:
+            import importlib.util
+            import sysconfig
+
+            stdlib_dir = os.path.realpath(sysconfig.get_paths()["stdlib"])
+
+            def is_stdlib(mod: str) -> bool:
+                if mod == "__future__" or mod in sys.builtin_module_names:
+                    return True
+                spec = importlib.util.find_spec(mod)
+                if spec is None:
+                    return False
+                origin = getattr(spec, "origin", None)
+                if origin in ("built-in", "frozen"):
+                    return True
+                if not origin:
+                    return False
+                real = os.path.realpath(origin)
+                return real.startswith(stdlib_dir + os.sep) and "site-packages" not in real
+
         non_stdlib = []
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     top = alias.name.split(".", 1)[0]
-                    if top not in stdlib:
+                    if not is_stdlib(top):
                         non_stdlib.append(alias.name)
             elif isinstance(node, ast.ImportFrom):
                 if node.level == 0 and node.module:
                     top = node.module.split(".", 1)[0]
-                    if top not in stdlib:
+                    if not is_stdlib(top):
                         non_stdlib.append(node.module)
         self.assertEqual(non_stdlib, [], f"charge_thermal.py must be pure stdlib: {non_stdlib}")
 
