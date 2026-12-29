@@ -3,7 +3,8 @@
 Raises and auto-clears non-fixable informational/warning Repairs issues when:
 
 - Telemetry from the local SQLite database has been stale for more than
-  ``DEFAULT_STALE_HOURS`` (default 6 hours), or
+  ``DEFAULT_STALE_HOURS`` (default 36 hours, accommodating healthy 12–24h
+  vehicle deep sleep without cloud polling), or
 - A GB/T 32960 vehicle/BMS alarm is active (``gb_alarm`` is ``True`` or
   ``gb_alarm_level > 0``).
 
@@ -34,7 +35,7 @@ except ImportError:  # pragma: no cover - standalone import without package
 
 _LOGGER = logging.getLogger(__name__)
 
-DEFAULT_STALE_HOURS = 6.0
+DEFAULT_STALE_HOURS = 36.0
 ISSUE_STALE_TELEMETRY = "stale_telemetry"
 ISSUE_GB32960_ALARM = "gb32960_alarm_active"
 

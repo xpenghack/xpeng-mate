@@ -681,8 +681,19 @@ class CloudPiggybackTrigger:
                         redact=True,
                         processor=LiveSessionProcessor(fences=fences),
                     )
-            except Exception:
-                _LOGGER.debug("cloud piggyback poll failed", exc_info=True)
+            except Exception as exc:
+                _LOGGER.warning("cloud piggyback poll failed: %s", type(exc).__name__)
+                print(
+                    json.dumps(
+                        {"event": "cloud_piggyback", "ok": False, "error": type(exc).__name__}
+                    ),
+                    flush=True,
+                )
+            else:
+                print(
+                    json.dumps({"event": "cloud_piggyback", "ok": True, "mode": mode}),
+                    flush=True,
+                )
             finally:
                 with self._lock:
                     self._running = False

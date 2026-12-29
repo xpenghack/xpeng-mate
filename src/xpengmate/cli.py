@@ -333,8 +333,8 @@ def build_parser() -> argparse.ArgumentParser:
     sv.add_argument("--piggyback-geofence-file", default=None,
                     help="optional geofence JSON file for cloud piggyback polls "
                          "(falls back to XPENG_PIGGYBACK_GEOFENCE_FILE)")
-    sv.add_argument("--piggyback-park-cooldown", type=float, default=7200.0,
-                    help="min seconds between parked piggyback cloud polls (default: 7200)")
+    sv.add_argument("--piggyback-park-cooldown", type=float, default=21600.0,
+                    help="min seconds between parked piggyback cloud polls (default: 21600 = 6h)")
     sv.add_argument("--piggyback-active-cooldown", type=float, default=300.0,
                     help="min seconds between driving/charging piggyback cloud polls (default: 300)")
     sv.add_argument("--want-openvpn-file", default=None,

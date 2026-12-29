@@ -225,14 +225,23 @@ class TestHARepairsAndTranslations(unittest.TestCase):
 
         stale = VehicleStatus(
             battery_level=72,
-            last_update=now - 8.5 * 3600.0,
+            last_update=now - 40.5 * 3600.0,
             gb_alarm=False,
             gb_alarm_level=0,
         )
-        stale_issues = evaluate_health_issues(stale, now_ts=now, stale_hours=6.0)
+        stale_issues = evaluate_health_issues(stale, now_ts=now)
         self.assertEqual(len(stale_issues), 1)
         self.assertEqual(stale_issues[0].translation_key, ISSUE_STALE_TELEMETRY)
-        self.assertEqual(stale_issues[0].placeholders["hours"], "8.5")
+        self.assertEqual(stale_issues[0].placeholders["hours"], "40.5")
+
+        # 18h quiet deep sleep must NOT raise a false stale warning
+        deep_sleep = VehicleStatus(
+            battery_level=72,
+            last_update=now - 18.0 * 3600.0,
+            gb_alarm=False,
+            gb_alarm_level=0,
+        )
+        self.assertEqual(evaluate_health_issues(deep_sleep, now_ts=now), [])
 
         alarm = VehicleStatus(
             battery_level=50,
