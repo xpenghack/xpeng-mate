@@ -20,11 +20,15 @@ from __future__ import annotations
 import hmac
 import html
 import json
+import logging
+import os
 import re
+import threading
+import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
@@ -44,12 +48,14 @@ from .track_export import build_trips_geojson, render_trips_gpx, render_trips_km
 from .vehicle_models import vehicle_model_label
 from .webreport import render_html
 
+_LOGGER = logging.getLogger(__name__)
 _TRIP_TRACK_ROUTE_RE = re.compile(r"^/api/trips/(\d+)\.(gpx|kml|geojson)$")
 
 __all__ = [
     "DEFAULT_HOST",
     "DEFAULT_PORT",
     "DEFAULT_DAYS",
+    "CloudPiggybackTrigger",
     "build_status_payload",
     "dispatch_request",
     "dispatch_post_request",
@@ -573,6 +579,136 @@ def _extract_bearer_token(headers: Optional[Mapping[str, str]]) -> str:
     return ""
 
 
+class CloudPiggybackTrigger:
+    """Event-driven cloud ``live-poll`` piggyback triggered ONLY on natural car wakeups.
+
+    Never polls on a timer and never wakes a sleeping vehicle. When
+    ``POST /api/ingest/local`` receives a fresh, non-stale vehicle telemetry
+    payload (e.g. natural morning self-check, DC-DC top-up, driving, or
+    charging), it runs at most one asynchronous ``poll_once_to_db`` within the
+    configured cooldown window to refresh cloud-only fields (TPMS tire
+    pressures, remaining range, door lock state, cabin temperature).
+    """
+
+    def __init__(
+        self,
+        db_path: Path,
+        env_path: Path,
+        *,
+        geofence_file: Optional[Path] = None,
+        park_cooldown_s: float = 7200.0,
+        active_cooldown_s: float = 300.0,
+        timeout_s: float = 15.0,
+        poll_fn: Optional[Callable[[], Any]] = None,
+    ) -> None:
+        self.db_path = Path(db_path)
+        self.env_path = Path(env_path)
+        self.geofence_file = Path(geofence_file) if geofence_file else None
+        self.park_cooldown_s = max(60.0, float(park_cooldown_s))
+        self.active_cooldown_s = max(60.0, float(active_cooldown_s))
+        self.timeout_s = max(3.0, float(timeout_s))
+        self._poll_fn = poll_fn
+        self._lock = threading.Lock()
+        self._running = False
+        self._last_triggered_at: float = 0.0
+
+    @staticmethod
+    def classify_wakeup(payload: Mapping[str, Any]) -> Optional[str]:
+        """Return ``'active'``, ``'parked'``, or ``None`` (do not trigger).
+
+        Strictly ignores stale heartbeats (``gb_stale=True``) so a sleeping
+        vehicle is never disturbed.
+        """
+        if not isinstance(payload, Mapping):
+            return None
+        if payload.get("gb_stale") is True:
+            return None
+
+        speed = payload.get("speed_kmh")
+        speed_f = float(speed) if isinstance(speed, (int, float)) else 0.0
+        curr = payload.get("pack_current")
+        curr_f = float(curr) if isinstance(curr, (int, float)) else 0.0
+        charging = bool(payload.get("charging"))
+        dcdc_on = bool(payload.get("dcdc_on") or payload.get("dcdc_active"))
+        ev = str(payload.get("t4g_event") or "").strip().lower()
+
+        if charging or speed_f > 0.5 or abs(curr_f) >= 1.5:
+            return "active"
+        if dcdc_on or abs(curr_f) >= 0.05 or ev in ("gb_active", "gb_state", "gps_move"):
+            return "parked"
+        return None
+
+    def maybe_trigger(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        now_ts: Optional[float] = None,
+        background: bool = True,
+    ) -> bool:
+        """Fire one cloud poll if ``payload`` indicates a fresh wakeup past cooldown."""
+        mode = self.classify_wakeup(payload)
+        if mode is None:
+            return False
+        now = float(now_ts) if now_ts is not None else time.time()
+        cooldown = self.active_cooldown_s if mode == "active" else self.park_cooldown_s
+
+        with self._lock:
+            if self._running:
+                return False
+            if self._last_triggered_at > 0 and (now - self._last_triggered_at) < cooldown:
+                return False
+            self._running = True
+            self._last_triggered_at = now
+
+        def _worker() -> None:
+            try:
+                if self._poll_fn is not None:
+                    self._poll_fn()
+                else:
+                    from .cloud_live import poll_once_to_db
+                    from .live_sessions import LiveSessionProcessor
+                    from .geofence import FenceSet
+
+                    fences = (
+                        FenceSet.load(self.geofence_file)
+                        if self.geofence_file and self.geofence_file.is_file()
+                        else None
+                    )
+                    poll_once_to_db(
+                        self.db_path,
+                        env_path=self.env_path,
+                        timeout=self.timeout_s,
+                        redact=True,
+                        processor=LiveSessionProcessor(fences=fences),
+                    )
+            except Exception:
+                _LOGGER.debug("cloud piggyback poll failed", exc_info=True)
+            finally:
+                with self._lock:
+                    self._running = False
+
+        if background:
+            t = threading.Thread(target=_worker, name="xpengmate-piggyback", daemon=True)
+            t.start()
+        else:
+            _worker()
+        return True
+
+
+def _check_want_openvpn_flag(flag_path: Optional[Path], *, max_age_s: float = 7200.0) -> Optional[bool]:
+    """Return True/False if ``flag_path`` is configured, else None."""
+    if flag_path is None:
+        return None
+    try:
+        st = os.stat(flag_path)
+    except OSError:
+        return False
+    age = time.time() - st.st_mtime
+    if max_age_s > 0 and age > max_age_s:
+        return False
+    return True
+
+
 def dispatch_post_request(
     db_path: Path,
     target: str,
@@ -582,6 +718,8 @@ def dispatch_post_request(
     ingest_token: Optional[str] = None,
     allow_local_ingest: bool = False,
     default_vin: Optional[str] = None,
+    piggyback: Optional[CloudPiggybackTrigger] = None,
+    want_openvpn_file: Optional[Path] = None,
 ) -> Tuple[int, str, bytes]:
     """Handle POST routes (currently ``POST /api/ingest/local``)."""
     parsed = urlsplit(target)
@@ -620,6 +758,13 @@ def dispatch_post_request(
         body = json.dumps({"error": "bad_request", "detail": str(exc)}, ensure_ascii=False).encode("utf-8")
         return 400, "application/json; charset=utf-8", body
 
+    if piggyback is not None and isinstance(parsed_json, Mapping):
+        result["cloud_piggyback_triggered"] = piggyback.maybe_trigger(parsed_json)
+
+    want_ovpn = _check_want_openvpn_flag(want_openvpn_file)
+    if want_ovpn is not None:
+        result["want_openvpn"] = want_ovpn
+
     body = json.dumps(result, ensure_ascii=False).encode("utf-8")
     return 200, "application/json; charset=utf-8", body
 
@@ -634,6 +779,8 @@ def build_server(
     ingest_token: Optional[str] = None,
     allow_local_ingest: bool = False,
     default_vin: Optional[str] = None,
+    piggyback: Optional[CloudPiggybackTrigger] = None,
+    want_openvpn_file: Optional[Path] = None,
 ) -> ThreadingHTTPServer:
     """Create a configured ``ThreadingHTTPServer`` (not yet serving)."""
     resolved = Path(db_path)
@@ -696,6 +843,8 @@ def build_server(
                     ingest_token=ingest_token,
                     allow_local_ingest=allow_local_ingest,
                     default_vin=default_vin,
+                    piggyback=piggyback,
+                    want_openvpn_file=want_openvpn_file,
                 )
             except Exception as exc:  # pragma: no cover - defensive 500 path
                 status = 500
@@ -721,6 +870,8 @@ def serve_forever(
     ingest_token: Optional[str] = None,
     allow_local_ingest: bool = False,
     default_vin: Optional[str] = None,
+    piggyback: Optional[CloudPiggybackTrigger] = None,
+    want_openvpn_file: Optional[Path] = None,
 ) -> None:
     """Start the dashboard server and block until interrupted."""
     server = build_server(
@@ -732,6 +883,8 @@ def serve_forever(
         ingest_token=ingest_token,
         allow_local_ingest=allow_local_ingest,
         default_vin=default_vin,
+        piggyback=piggyback,
+        want_openvpn_file=want_openvpn_file,
     )
     try:
         server.serve_forever()

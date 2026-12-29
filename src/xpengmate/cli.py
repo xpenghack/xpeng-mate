@@ -326,6 +326,21 @@ def build_parser() -> argparse.ArgumentParser:
     sv.add_argument("--default-vin", default=None,
                     help="default VIN for privacy-mode local ingest payloads without vin "
                          "(falls back to XPENG_INGEST_DEFAULT_VIN env var or sole DB vehicle)")
+    sv.add_argument("--piggyback-cloud-env", default=None,
+                    help="optional 0600 .env file enabling zero-extra-wakeup cloud "
+                         "live-poll piggyback when local ingest receives a fresh vehicle wakeup "
+                         "(falls back to XPENG_PIGGYBACK_CLOUD_ENV)")
+    sv.add_argument("--piggyback-geofence-file", default=None,
+                    help="optional geofence JSON file for cloud piggyback polls "
+                         "(falls back to XPENG_PIGGYBACK_GEOFENCE_FILE)")
+    sv.add_argument("--piggyback-park-cooldown", type=float, default=7200.0,
+                    help="min seconds between parked piggyback cloud polls (default: 7200)")
+    sv.add_argument("--piggyback-active-cooldown", type=float, default=300.0,
+                    help="min seconds between driving/charging piggyback cloud polls (default: 300)")
+    sv.add_argument("--want-openvpn-file", default=None,
+                    help="optional flag file path; when present, POST /api/ingest/local "
+                         "returns want_openvpn=true to bring up T4G OpenVPN on demand "
+                         "(falls back to XPENG_WANT_OPENVPN_FILE)")
 
     gb = add("import-gb32960",
              "import plaintext GB/T 32960 gb.txt files (incl. 150-cell voltages & 36 probes)")
@@ -1660,7 +1675,7 @@ def cmd_import_backup(args) -> int:
 
 def cmd_serve(args) -> int:
     """Start the built-in lightweight Web Dashboard server (with optional local ingest)."""
-    from .server import serve_forever
+    from .server import CloudPiggybackTrigger, serve_forever
 
     if not 1 <= int(args.port) <= 65535:
         print("error: --port must be between 1 and 65535", file=sys.stderr)
@@ -1672,10 +1687,34 @@ def cmd_serve(args) -> int:
     if default_vin is None:
         default_vin = (os.environ.get("XPENG_INGEST_DEFAULT_VIN") or "").strip() or None
     allow_local_ingest = bool(getattr(args, "allow_local_ingest", False))
+
+    piggyback_env = getattr(args, "piggyback_cloud_env", None) or (
+        os.environ.get("XPENG_PIGGYBACK_CLOUD_ENV") or ""
+    ).strip() or None
+    piggyback_geo = getattr(args, "piggyback_geofence_file", None) or (
+        os.environ.get("XPENG_PIGGYBACK_GEOFENCE_FILE") or ""
+    ).strip() or None
+    piggyback = (
+        CloudPiggybackTrigger(
+            Path(args.db),
+            Path(piggyback_env),
+            geofence_file=Path(piggyback_geo) if piggyback_geo else None,
+            park_cooldown_s=float(getattr(args, "piggyback_park_cooldown", 7200.0)),
+            active_cooldown_s=float(getattr(args, "piggyback_active_cooldown", 300.0)),
+        )
+        if piggyback_env
+        else None
+    )
+    want_ovpn_raw = getattr(args, "want_openvpn_file", None) or (
+        os.environ.get("XPENG_WANT_OPENVPN_FILE") or ""
+    ).strip() or None
+    want_ovpn_file = Path(want_ovpn_raw) if want_ovpn_raw else None
+
     ingest_mode = "token" if ingest_token else ("open" if allow_local_ingest else "off")
     print(
         f"XPengMate Web Dashboard listening on http://{args.host}:{args.port}/ "
-        f"(db={args.db}, default_days={args.days}, local_ingest={ingest_mode})",
+        f"(db={args.db}, default_days={args.days}, local_ingest={ingest_mode}, "
+        f"piggyback={'on' if piggyback else 'off'})",
         flush=True,
     )
     serve_forever(
@@ -1687,6 +1726,8 @@ def cmd_serve(args) -> int:
         ingest_token=ingest_token,
         allow_local_ingest=allow_local_ingest,
         default_vin=default_vin,
+        piggyback=piggyback,
+        want_openvpn_file=want_ovpn_file,
     )
     return 0
 

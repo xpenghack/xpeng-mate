@@ -4,6 +4,7 @@ HA Repairs health alerts, translation parity, and ``python -m xpengmate``.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -13,19 +14,13 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
 
-from custom_components.xpeng_mate.models import VehicleStatus
-from custom_components.xpeng_mate.repairs import (
-    ISSUE_GB32960_ALARM,
-    ISSUE_STALE_TELEMETRY,
-    evaluate_health_issues,
-)
 from xpengmate.charge_compare import (
     build_charge_comparison,
     render_charge_compare_html,
 )
 from xpengmate.cli import main
 from xpengmate.demo_data import DEFAULT_DEMO_VIN, generate_demo_db
-from xpengmate.server import dispatch_request
+from xpengmate.server import CloudPiggybackTrigger, dispatch_post_request, dispatch_request
 from xpengmate.storage import Database
 from xpengmate.track_export import (
     build_trips_geojson,
@@ -34,6 +29,23 @@ from xpengmate.track_export import (
 )
 
 REPO = Path(__file__).resolve().parents[1]
+
+
+def _load_ha_module(name: str, rel_path: str):
+    spec = importlib.util.spec_from_file_location(name, REPO / rel_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_HA_MODELS = _load_ha_module("_test_ha_models_v08", "custom_components/xpeng_mate/models.py")
+_HA_REPAIRS = _load_ha_module("_test_ha_repairs_v08", "custom_components/xpeng_mate/repairs.py")
+VehicleStatus = _HA_MODELS.VehicleStatus
+ISSUE_GB32960_ALARM = _HA_REPAIRS.ISSUE_GB32960_ALARM
+ISSUE_STALE_TELEMETRY = _HA_REPAIRS.ISSUE_STALE_TELEMETRY
+evaluate_health_issues = _HA_REPAIRS.evaluate_health_issues
 
 
 def _make_demo(tmp_dir: str) -> Path:
@@ -261,6 +273,92 @@ class TestHARepairsAndTranslations(unittest.TestCase):
             check=True,
         )
         self.assertRegex(proc.stdout.strip(), r"^\d+\.\d+\.\d+")
+
+
+class TestCloudPiggybackAndOnDemandOpenVPN(unittest.TestCase):
+    def test_piggyback_ignores_stale_and_respects_cooldowns(self):
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "test.db"
+            env_path = Path(td) / "dummy.env"
+            env_path.write_text("XPENG_UID=1\n", encoding="utf-8")
+            calls: list[int] = []
+            trig = CloudPiggybackTrigger(
+                db_path,
+                env_path,
+                park_cooldown_s=7200.0,
+                active_cooldown_s=300.0,
+                poll_fn=lambda: calls.append(1),
+            )
+            # Stale heartbeat MUST NEVER trigger
+            self.assertFalse(
+                trig.maybe_trigger(
+                    {"gb_stale": True, "dcdc_on": False, "t4g_event": "bootup"},
+                    now_ts=1000.0,
+                    background=False,
+                )
+            )
+            self.assertEqual(len(calls), 0)
+
+            # Fresh parked DC-DC wakeup triggers once, then respects 2h cooldown
+            fresh_parked = {"gb_stale": False, "dcdc_on": True, "pack_current": 0.4, "t4g_event": "gb_active"}
+            self.assertTrue(trig.maybe_trigger(fresh_parked, now_ts=2000.0, background=False))
+            self.assertEqual(len(calls), 1)
+            self.assertFalse(trig.maybe_trigger(fresh_parked, now_ts=5000.0, background=False))
+            self.assertTrue(trig.maybe_trigger(fresh_parked, now_ts=9500.0, background=False))
+            self.assertEqual(len(calls), 2)
+
+            # Driving / active uses shorter 5-min cooldown
+            driving = {"gb_stale": False, "speed_kmh": 42.0, "pack_current": 25.0}
+            self.assertFalse(trig.maybe_trigger(driving, now_ts=9600.0, background=False))
+            self.assertTrue(trig.maybe_trigger(driving, now_ts=9850.0, background=False))
+            self.assertEqual(len(calls), 3)
+
+    def test_dispatch_post_want_openvpn_and_piggyback_flags(self):
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "test.db"
+            flag = Path(td) / "want-ovpn"
+            calls: list[int] = []
+            trig = CloudPiggybackTrigger(
+                db_path,
+                Path(td) / "dummy.env",
+                park_cooldown_s=7200.0,
+                poll_fn=lambda: calls.append(1),
+            )
+            payload = json.dumps(
+                {
+                    "vin": "XPENGDEMO00000001",
+                    "source": "xp-t4g-node",
+                    "gb_stale": True,
+                    "soc_hv": 73,
+                    "t4g_event": "bootup",
+                }
+            ).encode("utf-8")
+
+            code, _, body = dispatch_post_request(
+                db_path,
+                "/api/ingest/local",
+                payload,
+                allow_local_ingest=True,
+                piggyback=trig,
+                want_openvpn_file=flag,
+            )
+            self.assertEqual(code, 200)
+            res = json.loads(body)
+            self.assertFalse(res["cloud_piggyback_triggered"])
+            self.assertFalse(res["want_openvpn"])
+
+            flag.write_text("1", encoding="utf-8")
+            code2, _, body2 = dispatch_post_request(
+                db_path,
+                "/api/ingest/local",
+                payload,
+                allow_local_ingest=True,
+                piggyback=trig,
+                want_openvpn_file=flag,
+            )
+            self.assertEqual(code2, 200)
+            res2 = json.loads(body2)
+            self.assertTrue(res2["want_openvpn"])
 
 
 if __name__ == "__main__":
