@@ -1,0 +1,14 @@
+[Unit]
+Description=XPengMate SQLite to PostgreSQL/TimescaleDB Incremental Sync
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+User=xpengmate
+Group=xpengmate
+EnvironmentFile=/etc/xpengmate/pg.env
+WorkingDirectory=/opt/xpeng-mate
+ExecStart=/opt/xpeng-mate/.venv/bin/python /opt/xpeng-mate/run_live_poll.py \
+  --db /var/lib/xpengmate/xpengmate.db sync-pg
+StandardOutput=journal
+StandardError=journal
