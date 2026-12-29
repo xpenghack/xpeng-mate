@@ -4,22 +4,21 @@
 
 ## 当前态
 
-- **v0.4.0 已就绪**（全仓及完整 Git 历史零解密密钥、内置轻量 Web 看板、TeslaMate 级纯离线 SVG 图表、`daemon` / CLI 全量接线、HACS & hassfest 10/10 绿灯、移动端研究文档与 APK/IPA 静态自提取工具集），详见 [CHANGELOG.md](CHANGELOG.md)。
+- **v0.6.0 已就绪**（云端实时轮询 + 车端局域网直推 `POST /api/ingest/local` + T4G 低功耗节点融合 + GB/T 32960 150 节电芯深度体检 `/bms` & `/api/bms` + Home Assistant 36 实体与 BMS 告警包 + Grafana 8 份仪表盘 + HACS 2.x 绿灯），详见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 已完成线
 
 | 线 | 状态 | 证据出处 |
 | --- | --- | --- |
 | 核心采集 / SQLite `raw_json` / 统计报表 / iOS 备份导入 / Vault | 已落地 | [docs/core.md](docs/core.md)、[docs/architecture.md](docs/architecture.md) |
-| 内置轻量 Web 看板（`xpengmate serve` + Docker `--profile web`） | 已落地 | `src/xpengmate/server.py`、`docker-compose.yml`、`tests/test_v04_upgrades.py` |
-| HTML 报表纯离线 SVG 图表（四轮胎压趋势 / 充电曲线 / 行程离线轨迹） | 已落地 | `src/xpengmate/webreport.py`、`tests/test_webreport.py`、`tests/test_v04_upgrades.py` |
-| 地理围栏 + GCJ-02↔WGS84 + `vehicle_states` 经纬度列 + `geofence` CLI | 已落地 | `src/xpengmate/geofence.py`、`src/xpengmate/storage.py`、`src/xpengmate/cli.py` |
-| `TokenRefresher`（`daemon --auto-refresh`）与 `LoginFlow`（`xpengmate login`） | 库级与 CLI 接线已落地 | `src/xpengmate/auth/refresh.py`、`src/xpengmate/auth/login.py`、`src/xpengmate/cli.py` |
-| MQTT 发布 + 自有 broker 订阅（胎压回填、回执喂 `CarLink`、指数退避） | 已落地（unverified 边界） | `src/xpengmate/mqtt_sub.py`、`src/xpengmate/mqtt_inbound.py`、`src/xpengmate/mqtt_reconnect.py` |
-| 控车前置判据与安全闸门（8 服务 + `lock`/`climate`/`switch` + `ControlGate` + 值方向确认） | 代码已落地，真发待核定 | `src/xpengmate/control_gate.py`、`src/xpengmate/car_link.py`、`docs/DEVICE-WINDOW-RUNBOOK.md` |
-| Grafana 4 盘（含四轮胎压）+ `xpengmate sync-pg` + Docker Compose 自托管栈 | 已落地 | `src/xpengmate/pg_sync.py`、`grafana/dashboards/states.json`、`docker-compose.yml` |
-| Home Assistant `sqlite` 只读桥接 + HACS & hassfest CI（10/10）+ 中英双语 | 已落地 | `custom_components/xpeng_mate/`、`.github/workflows/hacs.yml`、`README.en.md` |
-| 移动端协议研究文档、APK/IPA 自提取脚本与真机窗口准备脚本 | 已落地 | [docs/research/README.md](docs/research/README.md)、[scripts/extract/README.md](scripts/extract/README.md)、`scripts/device_window_prep.py` |
+| 实车实时遥测（`cloud_live.py` + `live-poll` 自适应调度 + 自动刷新 `.env`） | 已落地 | `src/xpengmate/cloud_live.py`、`src/xpengmate/live_sessions.py` |
+| 车端局域网直推与 T4G 融合（`POST /api/ingest/local` + `local_bms_samples`） | 已落地 | `src/xpengmate/local_ingest.py`、`tests/test_local_ingest.py` |
+| GB/T 32960 150 节电芯深度诊断（Z-score 漂移 / 等效内阻 / 36 探头热场 / `/bms` & `/api/bms`） | 已落地 | `src/xpengmate/gb32960.py`、`tests/test_bms_deep_and_fuzz.py` |
+| 内置轻量 Web 看板（`xpengmate serve` + `/` 真实 BMS 融合卡 + `/bms` + `/api/bms`） | 已落地 | `src/xpengmate/server.py`、`src/xpengmate/webreport.py` |
+| 12V 驻车压降与 DC-DC 补电统计 / 驻车掉电 / 月度里程 / 充电成本分析 | 已落地 | `src/xpengmate/analytics_ext.py` |
+| Grafana 8 盘（含电池健康与 T4G 150 电芯专属盘）+ `xpengmate sync-pg` + Docker Compose 栈 | 已落地 | `src/xpengmate/pg_sync.py`、`grafana/dashboards/t4g-bms-cells.json` |
+| Home Assistant `sqlite` 只读桥接（36 实体 + 8 服务 + 双主题 + BMS 告警包 + HACS 2.x） | 已落地 | `custom_components/xpeng_mate/`、`homeassistant/packages/xpeng_mate_bms_alerts.yaml` |
+| 移动端协议研究文档、APK/IPA 自提取脚本与双端零明文提取提示词 | 已落地 | [docs/research/README.md](docs/research/README.md)、[docs/AGENT-SETUP-PROMPT.md](docs/AGENT-SETUP-PROMPT.md) |
 
 ## 待办（真机窗口与协议闭合项）
 

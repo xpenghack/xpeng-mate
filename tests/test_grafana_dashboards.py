@@ -49,6 +49,7 @@ EXPECTED_DASHBOARDS = {
     "vampire-drain",
     "battery-health",
     "charging-stats",
+    "t4g-bms-cells",
 }
 DS_PLACEHOLDER = "xpeng-postgres"
 DASHBOARD_PANEL_TYPES = {"stat", "timeseries", "table"}

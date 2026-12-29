@@ -97,6 +97,10 @@ def _first_present(payload: Mapping[str, Any], *keys: str) -> Any:
     return None
 
 
+_MIN_EPOCH_S = 946_684_800.0     # 2000-01-01T00:00:00Z
+_MAX_EPOCH_S = 4_102_444_800.0   # 2100-01-01T00:00:00Z
+
+
 def _parse_observed_at(payload: Mapping[str, Any]) -> float:
     raw = _first_present(payload, "observed_at", "timestamp", "ts_ms", "timestamp_ms")
     if raw is None or isinstance(raw, bool):
@@ -110,7 +114,15 @@ def _parse_observed_at(payload: Mapping[str, Any]) -> float:
     # Epoch milliseconds -> seconds
     if val > 100_000_000_000.0:
         val /= 1000.0
+    if not (_MIN_EPOCH_S <= val <= _MAX_EPOCH_S):
+        return time.time()
     return val
+
+
+def _valid_vin(value: str) -> bool:
+    if not (4 <= len(value) <= 32):
+        return False
+    return all(32 <= ord(ch) < 127 for ch in value)
 
 
 def _extract_tires(payload: Mapping[str, Any]) -> Dict[str, Optional[float]]:
@@ -144,12 +156,12 @@ def ingest_local_payload(
 
     raw_vin = _first_present(payload, "vin", "device_id")
     vin = str(raw_vin).strip() if raw_vin is not None else ""
-    if not (4 <= len(vin) <= 32):
+    if not _valid_vin(vin):
         # Privacy-preserving T4G mode (include_vin=false): bind to default_vin,
         # or auto-bind to the sole existing vehicle in the SQLite DB so cloud
         # and T4G streams merge onto one canonical vehicle without duplicating.
         fallback_vin = (default_vin or "").strip()
-        if 4 <= len(fallback_vin) <= 32:
+        if _valid_vin(fallback_vin):
             vin = fallback_vin
         else:
             probe_db = Database(db_path)
@@ -159,13 +171,13 @@ def ingest_local_payload(
                     vin = str(existing[0]["vin"])
             finally:
                 probe_db.close()
-        if not (4 <= len(vin) <= 32):
+        if not _valid_vin(vin):
             veh_alias = _first_present(payload, "vehicle")
             alias_s = str(veh_alias).strip() if veh_alias is not None else ""
-            if 4 <= len(alias_s) <= 32:
+            if _valid_vin(alias_s):
                 vin = alias_s
-    if not (4 <= len(vin) <= 32):
-        raise ValueError("vin (or device_id) must be 4..32 characters")
+    if not _valid_vin(vin):
+        raise ValueError("vin (or device_id) must be 4..32 printable ASCII characters")
 
     source = str(_first_present(payload, "source") or "local-vehicle").strip()[:64]
     observed_at = _parse_observed_at(payload)
@@ -201,6 +213,22 @@ def ingest_local_payload(
     longitude = sanitize_float(_first_present(payload, "longitude", "lon", "lng"), lo=-180.0, hi=180.0, reject_sentinels=False)
     tires = _extract_tires(payload)
 
+    cell_max_mv = sanitize_int(_first_present(payload, "cell_max_mv"), lo=1500, hi=5000)
+    cell_min_mv = sanitize_int(_first_present(payload, "cell_min_mv"), lo=1500, hi=5000)
+    if cell_max_mv is not None and cell_min_mv is not None and cell_max_mv < cell_min_mv:
+        cell_max_mv = None
+        cell_min_mv = None
+    raw_cell_diff = _first_present(payload, "cell_diff_mv", "cell_delta_mv")
+    cell_diff_mv = sanitize_int(raw_cell_diff, lo=0, hi=2000)
+    if raw_cell_diff is None and cell_max_mv is not None and cell_min_mv is not None:
+        cell_diff_mv = cell_max_mv - cell_min_mv
+
+    temp_max_c = sanitize_float(_first_present(payload, "temp_max_c"), lo=-50.0, hi=120.0)
+    temp_min_c = sanitize_float(_first_present(payload, "temp_min_c"), lo=-50.0, hi=120.0)
+    if temp_max_c is not None and temp_min_c is not None and temp_max_c < temp_min_c:
+        temp_max_c = None
+        temp_min_c = None
+
     bms_sample: Dict[str, Any] = {
         "source": source,
         "odometer_km": odometer_km,
@@ -208,11 +236,11 @@ def ingest_local_payload(
         "soh_display": sanitize_float(_first_present(payload, "soh_display", "soh_pct"), lo=1.0, hi=120.0),
         "soh_calc": sanitize_float(_first_present(payload, "soh_calc", "soh_calc_pct"), lo=1.0, hi=120.0),
         "soh_nvm": sanitize_float(_first_present(payload, "soh_nvm", "soh_nvm_pct"), lo=1.0, hi=120.0),
-        "cell_max_mv": sanitize_int(_first_present(payload, "cell_max_mv"), lo=1500, hi=5000),
-        "cell_min_mv": sanitize_int(_first_present(payload, "cell_min_mv"), lo=1500, hi=5000),
-        "cell_diff_mv": sanitize_int(_first_present(payload, "cell_diff_mv", "cell_delta_mv"), lo=0, hi=2000),
-        "temp_max_c": sanitize_float(_first_present(payload, "temp_max_c"), lo=-50.0, hi=120.0),
-        "temp_min_c": sanitize_float(_first_present(payload, "temp_min_c"), lo=-50.0, hi=120.0),
+        "cell_max_mv": cell_max_mv,
+        "cell_min_mv": cell_min_mv,
+        "cell_diff_mv": cell_diff_mv,
+        "temp_max_c": temp_max_c,
+        "temp_min_c": temp_min_c,
         "pack_volt": sanitize_float(_first_present(payload, "pack_volt", "pack_voltage_v"), lo=100.0, hi=1000.0),
         "pack_current": sanitize_float(_first_present(payload, "pack_current", "pack_current_a"), lo=-1500.0, hi=1500.0),
         "insulation_kohm": sanitize_int(_first_present(payload, "insulation_kohm"), lo=0, hi=200000, reject_sentinels=False),

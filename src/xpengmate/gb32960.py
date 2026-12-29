@@ -28,8 +28,13 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from .models import Vehicle
 from .storage import Database
+from .vehicle_models import vehicle_model_label
 
 __all__ = [
+    "MAX_GB32960_LINE_CHARS",
+    "MAX_GB32960_FRAME_BYTES",
+    "MAX_GB32960_CELLS",
+    "MAX_GB32960_PROBES",
     "parse_gb32960_raw",
     "parse_gb32960_b64_line",
     "iter_gb32960_files",
@@ -39,6 +44,10 @@ __all__ = [
 ]
 
 _TZ_CN = timezone(timedelta(hours=8))
+MAX_GB32960_LINE_CHARS = 32_768
+MAX_GB32960_FRAME_BYTES = 16_384
+MAX_GB32960_CELLS = 512
+MAX_GB32960_PROBES = 256
 
 
 def _rd_u16(raw: bytes, pos: int) -> int:
@@ -51,7 +60,7 @@ def _rd_u32(raw: bytes, pos: int) -> int:
 
 def parse_gb32960_raw(raw: bytes) -> Optional[Dict[str, Any]]:
     """Decode one plaintext GB/T 32960 binary frame (0x02 live / 0x03 backfill)."""
-    if len(raw) < 30 or raw[0:2] != b"##":
+    if len(raw) < 30 or len(raw) > MAX_GB32960_FRAME_BYTES or raw[0:2] != b"##":
         return None
     cmd = raw[2]
     if cmd not in (0x02, 0x03):
@@ -174,16 +183,20 @@ def parse_gb32960_raw(raw: bytes) -> Optional[Dict[str, Any]]:
             lo_t = raw[p + 13]
             p += 14
             if hi_v < 0xFFFE and lo_v < 0xFFFE and hi_v >= lo_v:
-                out["cell_max_idx"] = int(hi_idx)
+                if 0 < hi_idx < 0xFE:
+                    out["cell_max_idx"] = int(hi_idx)
+                if 0 < lo_idx < 0xFE:
+                    out["cell_min_idx"] = int(lo_idx)
                 out["cell_max_mv"] = int(hi_v)
-                out["cell_min_idx"] = int(lo_idx)
                 out["cell_min_mv"] = int(lo_v)
                 out["cell_diff_mv"] = int(hi_v - lo_v)
-            if hi_t < 0xFE:
-                out["temp_max_idx"] = int(hi_t_idx)
+            if hi_t < 0xFE and (lo_t >= 0xFE or hi_t >= lo_t):
+                if 0 < hi_t_idx < 0xFE:
+                    out["temp_max_idx"] = int(hi_t_idx)
                 out["temp_max_c"] = int(hi_t) - 40
-            if lo_t < 0xFE:
-                out["temp_min_idx"] = int(lo_t_idx)
+            if lo_t < 0xFE and (hi_t >= 0xFE or hi_t >= lo_t):
+                if 0 < lo_t_idx < 0xFE:
+                    out["temp_min_idx"] = int(lo_t_idx)
                 out["temp_min_c"] = int(lo_t) - 40
 
         elif tag == 0x07:
@@ -219,10 +232,14 @@ def parse_gb32960_raw(raw: bytes) -> Optional[Dict[str, Any]]:
                     p = end
                     break
                 for j in range(frame_c):
+                    if len(cells) >= MAX_GB32960_CELLS:
+                        break
                     mv = _rd_u16(raw, p + j * 2)
                     if 1000 <= mv <= 5500:
                         cells.append(mv)
                 p += frame_c * 2
+                if len(cells) >= MAX_GB32960_CELLS:
+                    break
             if cells:
                 out["cells_mv"] = cells
 
@@ -242,10 +259,14 @@ def parse_gb32960_raw(raw: bytes) -> Optional[Dict[str, Any]]:
                     p = end
                     break
                 for j in range(p_cnt):
+                    if len(probes) >= MAX_GB32960_PROBES:
+                        break
                     tv = raw[p + j]
                     if tv < 0xFE:
                         probes.append(int(tv) - 40)
                 p += p_cnt
+                if len(probes) >= MAX_GB32960_PROBES:
+                    break
             if probes:
                 out["probes_c"] = probes
 
@@ -260,7 +281,7 @@ def parse_gb32960_raw(raw: bytes) -> Optional[Dict[str, Any]]:
 def parse_gb32960_b64_line(line: str) -> Optional[Dict[str, Any]]:
     """Decode one Base64 text line from ``gb.txt``."""
     cleaned = line.strip()
-    if len(cleaned) < 40:
+    if len(cleaned) < 40 or len(cleaned) > MAX_GB32960_LINE_CHARS:
         return None
     try:
         raw = base64.b64decode(cleaned, validate=False)
@@ -470,8 +491,197 @@ def _mask_vin(vin: str) -> str:
     return f"{vin[:4]}***{vin[-4:]}"
 
 
+def _safe_int_list(raw_json: Optional[str]) -> List[int]:
+    if not raw_json:
+        return []
+    try:
+        parsed = json.loads(raw_json)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    out: List[int] = []
+    for item in parsed:
+        if isinstance(item, bool):
+            continue
+        try:
+            out.append(int(item))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _compute_cell_drift(ordered_rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Compute per-cell mean offset from pack mean & Z-score across snapshots."""
+    cell_offsets: Dict[int, List[float]] = {}
+    snapshots_used = 0
+    for row in ordered_rows:
+        cells = _safe_int_list(row["cells_json"])
+        if len(cells) < 2:
+            continue
+        mean_mv = sum(cells) / len(cells)
+        snapshots_used += 1
+        for idx, mv in enumerate(cells, start=1):
+            cell_offsets.setdefault(idx, []).append(mv - mean_mv)
+
+    if not cell_offsets:
+        return {
+            "snapshots_used": 0,
+            "lowest_cells": [],
+            "highest_cells": [],
+            "anomalous_cells": [],
+        }
+
+    means: List[Tuple[int, float, float, int]] = []
+    for cid, offs in cell_offsets.items():
+        avg_off = sum(offs) / len(offs)
+        min_off = min(offs)
+        means.append((cid, avg_off, min_off, len(offs)))
+
+    avg_values = [m[1] for m in means]
+    pop_mean = sum(avg_values) / len(avg_values)
+    pop_std = statistics.pstdev(avg_values) if len(avg_values) > 1 else 0.0
+
+    ranked = []
+    for cid, avg_off, min_off, n_obs in means:
+        z = ((avg_off - pop_mean) / pop_std) if pop_std > 1e-6 else 0.0
+        ranked.append(
+            {
+                "cell_idx": cid,
+                "mean_offset_mv": round(avg_off, 2),
+                "min_offset_mv": round(min_off, 2),
+                "z_score": round(z, 2),
+                "samples": n_obs,
+            }
+        )
+
+    lowest = sorted(ranked, key=lambda x: x["mean_offset_mv"])[:5]
+    highest = sorted(ranked, key=lambda x: x["mean_offset_mv"], reverse=True)[:5]
+    anomalous = [
+        item for item in sorted(ranked, key=lambda x: abs(x["z_score"]), reverse=True)
+        if abs(item["z_score"]) >= 2.0
+    ][:10]
+    return {
+        "snapshots_used": snapshots_used,
+        "lowest_cells": lowest,
+        "highest_cells": highest,
+        "anomalous_cells": anomalous,
+    }
+
+
+def _estimate_pack_resistance(ordered_rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Estimate pack DC internal resistance (mOhm) from nearby |dI| >= 15 A steps.
+
+    In GB/T 32960 convention, charging current is negative and discharging is
+    positive, so pack voltage moves inversely to current: ``R = -dV / dI``.
+    """
+    estimates: List[float] = []
+    for prev, curr in zip(ordered_rows, ordered_rows[1:]):
+        try:
+            t0 = float(prev["observed_at"])
+            t1 = float(curr["observed_at"])
+            v0 = prev["pack_volt"]
+            v1 = curr["pack_volt"]
+            i0 = prev["pack_current"]
+            i1 = curr["pack_current"]
+            s0 = prev["soc_hv"]
+            s1 = curr["soc_hv"]
+        except (KeyError, TypeError, ValueError):
+            continue
+        if any(x is None for x in (v0, v1, i0, i1, s0, s1)):
+            continue
+        dt = t1 - t0
+        if not (0 < dt <= 3600.0):
+            continue
+        if abs(float(s1) - float(s0)) > 2.0:
+            continue
+        di = float(i1) - float(i0)
+        if abs(di) < 15.0:
+            continue
+        dv = float(v1) - float(v0)
+        r_mohm = (-dv / di) * 1000.0
+        if 5.0 <= r_mohm <= 500.0 and math.isfinite(r_mohm):
+            estimates.append(r_mohm)
+
+    if not estimates:
+        return {
+            "median_mohm": None,
+            "min_mohm": None,
+            "max_mohm": None,
+            "pair_count": 0,
+        }
+    return {
+        "median_mohm": round(float(statistics.median(estimates)), 2),
+        "min_mohm": round(min(estimates), 2),
+        "max_mohm": round(max(estimates), 2),
+        "pair_count": len(estimates),
+    }
+
+
+def _compute_thermal_analysis(ordered_rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Aggregate 36-probe thermal spread and hottest/coldest probe frequencies."""
+    hot_counts: Counter[int] = Counter()
+    cold_counts: Counter[int] = Counter()
+    spreads: List[float] = []
+    for row in ordered_rows:
+        probes = _safe_int_list(row["probes_json"])
+        if probes:
+            tmax = max(probes)
+            tmin = min(probes)
+            spreads.append(float(tmax - tmin))
+            hot_counts[probes.index(tmax) + 1] += 1
+            cold_counts[probes.index(tmin) + 1] += 1
+        elif row["temp_max_c"] is not None and row["temp_min_c"] is not None:
+            spread = float(row["temp_max_c"]) - float(row["temp_min_c"])
+            if spread >= 0:
+                spreads.append(spread)
+            if row["temp_max_idx"]:
+                hot_counts[int(row["temp_max_idx"])] += 1
+            if row["temp_min_idx"]:
+                cold_counts[int(row["temp_min_idx"])] += 1
+    return {
+        "avg_spread_c": round(sum(spreads) / len(spreads), 2) if spreads else None,
+        "max_spread_c": round(max(spreads), 2) if spreads else None,
+        "top_hot_probes": hot_counts.most_common(3),
+        "top_cold_probes": cold_counts.most_common(3),
+    }
+
+
+def _compute_soc_voltage_curve(ordered_rows: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """Bucket rest / low-current (|I| <= 5 A) snapshots by 10% SOC bands."""
+    buckets: Dict[int, Tuple[List[float], List[int]]] = {}
+    for row in ordered_rows:
+        soc = row["soc_hv"]
+        pv = row["pack_volt"]
+        pi = row["pack_current"]
+        if soc is None or pv is None:
+            continue
+        if pi is not None and abs(float(pi)) > 5.0:
+            continue
+        band = int(float(soc) // 10) * 10
+        volts, diffs = buckets.setdefault(band, ([], []))
+        volts.append(float(pv))
+        if row["cell_diff_mv"] is not None:
+            diffs.append(int(row["cell_diff_mv"]))
+    curve: List[Dict[str, Any]] = []
+    for band in sorted(buckets):
+        volts, diffs = buckets[band]
+        curve.append(
+            {
+                "soc_band": f"{band}-{min(100, band + 9)}%",
+                "soc_band_start": band,
+                "samples": len(volts),
+                "median_pack_volt": round(float(statistics.median(volts)), 2),
+                "median_cell_diff_mv": (
+                    round(float(statistics.median(diffs)), 1) if diffs else None
+                ),
+            }
+        )
+    return curve
+
+
 def build_cell_health_summary(db: Database, *, vin: Optional[str] = None) -> Dict[str, Any]:
-    """Aggregate 150-cell consistency, weakest cells across SOC bands, and probes."""
+    """Aggregate 150-cell consistency, drift Z-score, resistance, thermal & SOC curve."""
     vehicles = db.vehicles()
     target_vin = vin
     if not target_vin and vehicles:
@@ -479,15 +689,29 @@ def build_cell_health_summary(db: Database, *, vin: Optional[str] = None) -> Dic
     if not target_vin:
         return {"has_data": False}
 
+    veh_row = db.vin(target_vin)
+    model_label = (
+        vehicle_model_label(
+            veh_row["vehicle_type_code"] if veh_row is not None else None,
+            veh_row["vehicle_type_name"] if veh_row is not None else None,
+        )
+        if veh_row is not None
+        else "XPeng"
+    )
+
     snaps = db.gb32960_cell_snapshots(target_vin, limit=500)
     if not snaps:
-        return {"has_data": False, "vin_masked": _mask_vin(target_vin)}
+        return {
+            "has_data": False,
+            "vin_masked": _mask_vin(target_vin),
+            "model_label": model_label,
+        }
 
     # Ordered oldest -> newest for trend charts
     ordered = list(reversed(snaps))
     latest = snaps[0]
-    latest_cells: List[int] = json.loads(latest["cells_json"] or "[]")
-    latest_probes: List[int] = json.loads(latest["probes_json"] or "[]")
+    latest_cells: List[int] = _safe_int_list(latest["cells_json"])
+    latest_probes: List[int] = _safe_int_list(latest["probes_json"])
 
     weak_counts: Counter[int] = Counter()
     strong_counts: Counter[int] = Counter()
@@ -540,9 +764,18 @@ def build_cell_health_summary(db: Database, *, vin: Optional[str] = None) -> Dic
     else:
         grade = "告警 (压差偏大，建议排查弱电芯)"
 
+    t_max = latest["temp_max_c"]
+    t_min = latest["temp_min_c"]
+    temp_spread = (
+        round(float(t_max) - float(t_min), 1)
+        if (t_max is not None and t_min is not None)
+        else None
+    )
+
     return {
         "has_data": True,
         "vin_masked": _mask_vin(target_vin),
+        "model_label": model_label,
         "snapshot_count": len(snaps),
         "first_ts": ordered[0]["gb_ts"] or "",
         "latest_ts": latest["gb_ts"] or "",
@@ -561,10 +794,11 @@ def build_cell_health_summary(db: Database, *, vin: Optional[str] = None) -> Dic
             "cell_mean_mv": latest["cell_mean_mv"],
             "cell_std_mv": latest["cell_std_mv"],
             "probe_count": latest["probe_count"] or len(latest_probes),
-            "temp_max_c": latest["temp_max_c"],
+            "temp_max_c": t_max,
             "temp_max_idx": latest["temp_max_idx"],
-            "temp_min_c": latest["temp_min_c"],
+            "temp_min_c": t_min,
             "temp_min_idx": latest["temp_min_idx"],
+            "temp_spread_c": temp_spread,
             "cells_mv": latest_cells,
             "probes_c": latest_probes,
         },
@@ -577,6 +811,10 @@ def build_cell_health_summary(db: Database, *, vin: Optional[str] = None) -> Dic
             "weak_high_soc": weak_high_soc.most_common(5),
             "weak_low_soc": weak_low_soc.most_common(5),
         },
+        "cell_drift": _compute_cell_drift(ordered),
+        "internal_resistance": _estimate_pack_resistance(ordered),
+        "thermal_analysis": _compute_thermal_analysis(ordered),
+        "soc_voltage_curve": _compute_soc_voltage_curve(ordered),
         "trend": trend,
     }
 
@@ -715,12 +953,52 @@ def render_bms_cell_report_html(db: Database, *, vin: Optional[str] = None) -> s
 
     lat = summary["latest"]
     st = summary["stats"]
+    drift = summary.get("cell_drift") or {}
+    res = summary.get("internal_resistance") or {}
+    therm = summary.get("thermal_analysis") or {}
+    soc_curve = summary.get("soc_voltage_curve") or []
+    model_lbl = html.escape(str(summary.get("model_label") or "XPeng"))
+
     weak_rows = "".join(
         f"<tr><td>#{cid}</td><td>{cnt} 次</td><td>{cnt * 100.0 / summary['snapshot_count']:.1f}%</td></tr>"
         for cid, cnt in st["top_weak_cells"]
     )
+    drift_rows = "".join(
+        f"<tr><td>#{item['cell_idx']}</td><td>{item['mean_offset_mv']:+.2f} mV</td>"
+        f"<td>{item['min_offset_mv']:+.2f} mV</td><td>{item['z_score']:+.2f}σ</td>"
+        f"<td>{item['samples']}</td></tr>"
+        for item in drift.get("lowest_cells") or []
+    )
+    curve_rows = "".join(
+        f"<tr><td>{html.escape(b['soc_band'])}</td><td>{b['median_pack_volt']} V</td>"
+        f"<td>{b['median_cell_diff_mv'] if b['median_cell_diff_mv'] is not None else '—'} mV</td>"
+        f"<td>{b['samples']}</td></tr>"
+        for b in soc_curve
+    )
     high_soc_txt = ", ".join(f"#{c}({n}次)" for c, n in st["weak_high_soc"]) or "暂无高 SOC(>=70%)样本"
     low_soc_txt = ", ".join(f"#{c}({n}次)" for c, n in st["weak_low_soc"]) or "暂无低 SOC(<=40%)样本"
+    hot_probes_txt = ", ".join(f"T{p}({n}次)" for p, n in (therm.get("top_hot_probes") or [])) or "暂无"
+    cold_probes_txt = ", ".join(f"T{p}({n}次)" for p, n in (therm.get("top_cold_probes") or [])) or "暂无"
+    temp_range_txt = (
+        f"{lat['temp_min_c']} ~ {lat['temp_max_c']} °C"
+        if (lat["temp_min_c"] is not None and lat["temp_max_c"] is not None)
+        else "—"
+    )
+    temp_spread_txt = (
+        f"温差 {lat['temp_spread_c']} °C"
+        if lat.get("temp_spread_c") is not None
+        else "温差暂无"
+    )
+    r_txt = (
+        f"{res['median_mohm']} mΩ"
+        if res.get("median_mohm") is not None
+        else "样本不足"
+    )
+    r_hint = (
+        f"范围 {res['min_mohm']}~{res['max_mohm']} mΩ ({res['pair_count']} 组阶跃)"
+        if res.get("pair_count")
+        else "需相邻快照 |ΔI| ≥ 15A 且 |ΔSOC| ≤ 2%"
+    )
     bars_svg = _svg_cell_bars(lat["cells_mv"], float(lat["cell_mean_mv"] or 0.0))
     probe_html = _svg_probe_heatmap(lat["probes_c"])
     trend_svg = _svg_diff_trend(summary["trend"])
@@ -730,11 +1008,13 @@ def render_bms_cell_report_html(db: Database, *, vin: Optional[str] = None) -> s
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
 <title>XPengMate · {lat['cell_count']} 节电芯体检报告</title>
 <style>
   body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:#0b1120; color:#e2e8f0; margin:0; padding:24px; }}
   .wrap {{ max-width: 1080px; margin: 0 auto; }}
   h1 {{ font-size: 22px; margin: 0 0 6px; }}
+  a {{ color:#38bdf8; text-decoration:none; }}
   .sub {{ color:#94a3b8; font-size: 13px; margin-bottom: 20px; }}
   .kpis {{ display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 18px; }}
   .kpi {{ background:#111a2e; border:1px solid #1e293b; border-radius:12px; padding:14px; }}
@@ -756,15 +1036,16 @@ def render_bms_cell_report_html(db: Database, *, vin: Optional[str] = None) -> s
 </head>
 <body>
 <div class="wrap">
-  <h1>小鹏 G6 · {lat['cell_count']} 节动力电芯健康体检 <span class="badge">{html.escape(summary['grade'])}</span></h1>
-  <div class="sub">VIN: {html.escape(summary['vin_masked'])} · 覆盖区间: {html.escape(summary['first_ts'])} ~ {html.escape(summary['latest_ts'])} · 快照数: {summary['snapshot_count']}</div>
+  <h1>{model_lbl} · {lat['cell_count']} 节动力电芯健康体检 <span class="badge">{html.escape(summary['grade'])}</span></h1>
+  <div class="sub">VIN: {html.escape(summary['vin_masked'])} · 覆盖区间: {html.escape(summary['first_ts'])} ~ {html.escape(summary['latest_ts'])} · 快照数: {summary['snapshot_count']} · <a href="/">← 返回总览</a></div>
 
   <div class="kpis">
     <div class="kpi"><div class="lbl">最新单体压差</div><div class="val">{lat['cell_diff_mv']} mV</div><div class="hint">区间均值 {st['avg_diff_mv']} mV / 峰值 {st['max_diff_mv']} mV</div></div>
     <div class="kpi"><div class="lbl">单体标准差 σ</div><div class="val">{lat['cell_std_mv']} mV</div><div class="hint">区间均值 {st['avg_std_mv']} mV</div></div>
     <div class="kpi"><div class="lbl">最高 / 最低电芯</div><div class="val">{lat['cell_max_mv']} / {lat['cell_min_mv']}</div><div class="hint">#{lat['cell_max_idx']} 最高 · #{lat['cell_min_idx']} 最低 (mV)</div></div>
     <div class="kpi"><div class="lbl">最新总压 / SOC</div><div class="val">{lat['pack_volt']} V</div><div class="hint">SOC {lat['soc_hv']}% · 电流 {lat['pack_current']} A</div></div>
-    <div class="kpi"><div class="lbl">探针温度极值</div><div class="val">{lat['temp_min_c']} ~ {lat['temp_max_c']} °C</div><div class="hint">共 {lat['probe_count']} 路探针 (温差 {(lat['temp_max_c'] or 0) - (lat['temp_min_c'] or 0)} °C)</div></div>
+    <div class="kpi"><div class="lbl">探针温度极值</div><div class="val">{html.escape(temp_range_txt)}</div><div class="hint">共 {lat['probe_count']} 路探针 ({html.escape(temp_spread_txt)})</div></div>
+    <div class="kpi"><div class="lbl">估算整包直流内阻</div><div class="val">{html.escape(r_txt)}</div><div class="hint">{html.escape(r_hint)}</div></div>
   </div>
 
   <div class="card">
@@ -774,12 +1055,29 @@ def render_bms_cell_report_html(db: Database, *, vin: Optional[str] = None) -> s
 
   <div class="card">
     <h2>全量 {lat['probe_count']} 路电池包温度探针分布</h2>
+    <p class="muted">历史平均温差：{therm.get('avg_spread_c') if therm.get('avg_spread_c') is not None else '—'} °C · 峰值温差：{therm.get('max_spread_c') if therm.get('max_spread_c') is not None else '—'} °C · 最热探头：{html.escape(hot_probes_txt)} · 最冷探头：{html.escape(cold_probes_txt)}</p>
     {probe_html}
   </div>
 
   <div class="card">
     <h2>历史单体压差趋势 (mV)</h2>
     {trend_svg}
+  </div>
+
+  <div class="card">
+    <h2>电芯长期偏移排行（相对当帧均值 Top 5 低偏电芯）</h2>
+    <table>
+      <thead><tr><th>电芯编号</th><th>平均偏移</th><th>最大负偏</th><th>Z-score</th><th>样本数</th></tr></thead>
+      <tbody>{drift_rows or '<tr><td colspan="5" class="muted">暂无全量电芯偏移统计</td></tr>'}</tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>静置 / 低电流 SOC–总压基线（|I| ≤ 5 A）</h2>
+    <table>
+      <thead><tr><th>SOC 区间</th><th>中位总压</th><th>中位压差</th><th>样本数</th></tr></thead>
+      <tbody>{curve_rows or '<tr><td colspan="4" class="muted">暂无静置/低电流快照</td></tr>'}</tbody>
+    </table>
   </div>
 
   <div class="card">

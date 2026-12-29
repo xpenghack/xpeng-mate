@@ -1,0 +1,229 @@
+{
+  "uid": "xpeng-cells",
+  "title": "XPeng T4G 低功耗节点与 150 节电芯体检",
+  "tags": ["xpeng", "t4g", "gb32960", "bms", "cells"],
+  "timezone": "browser",
+  "editable": true,
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5m",
+  "time": { "from": "now-30d", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "vin",
+        "label": "车辆 VIN",
+        "type": "query",
+        "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+        "query": "SELECT DISTINCT vin AS __value, vin AS __text FROM vehicles ORDER BY vin",
+        "refresh": 1,
+        "includeAll": false,
+        "multi": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "最新单体压差 (mV)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT cell_diff_mv FROM gb32960_cell_snapshots WHERE vin = ${vin:sqlstring} ORDER BY observed_at DESC LIMIT 1"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "电芯标准差 σ (mV)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT cell_std_mv FROM gb32960_cell_snapshots WHERE vin = ${vin:sqlstring} ORDER BY observed_at DESC LIMIT 1"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "最新最弱电芯编号",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT cell_min_idx FROM gb32960_cell_snapshots WHERE vin = ${vin:sqlstring} ORDER BY observed_at DESC LIMIT 1"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "最新探针温差 (°C)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "celsius" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT (temp_max_c - temp_min_c) AS temp_spread_c FROM gb32960_cell_snapshots WHERE vin = ${vin:sqlstring} AND temp_max_c IS NOT NULL AND temp_min_c IS NOT NULL ORDER BY observed_at DESC LIMIT 1"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "12V 小电瓶电压 (V)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "volt" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT volt_12v FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND volt_12v IS NOT NULL ORDER BY observed_at DESC LIMIT 1"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "绝缘阻值 (kΩ)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 0 },
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT insulation_kohm FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND insulation_kohm IS NOT NULL ORDER BY observed_at DESC LIMIT 1"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "150 节电芯压差与标准差 σ 长期趋势 (mV)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_timestamp(observed_at) AS time, cell_diff_mv, cell_std_mv FROM gb32960_cell_snapshots WHERE vin = ${vin:sqlstring} AND observed_at >= ${__from} / 1000.0 AND observed_at <= ${__to} / 1000.0 ORDER BY observed_at"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "单体最高 / 均值 / 最低电压趋势 (mV)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_timestamp(observed_at) AS time, cell_max_mv, cell_mean_mv, cell_min_mv FROM gb32960_cell_snapshots WHERE vin = ${vin:sqlstring} AND observed_at >= ${__from} / 1000.0 AND observed_at <= ${__to} / 1000.0 ORDER BY observed_at"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "36 探头最高 / 最低温度与温差 (°C)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "fieldConfig": { "defaults": { "unit": "celsius" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_timestamp(observed_at) AS time, temp_max_c, temp_min_c, (temp_max_c - temp_min_c) AS temp_spread_c FROM gb32960_cell_snapshots WHERE vin = ${vin:sqlstring} AND temp_max_c IS NOT NULL AND temp_min_c IS NOT NULL AND observed_at >= ${__from} / 1000.0 AND observed_at <= ${__to} / 1000.0 ORDER BY observed_at"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "12V 小电瓶驻车压降与高压包电流趋势",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_timestamp(observed_at) AS time, volt_12v, soc_12v, pack_current FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND observed_at >= ${__from} / 1000.0 AND observed_at <= ${__to} / 1000.0 ORDER BY observed_at"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "历史最弱电芯频次排行 Top 15 (GB/T 32960)",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 8, "w": 10, "x": 0, "y": 20 },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT cell_min_idx AS cell_id, COUNT(*) AS weakest_count, AVG(cell_diff_mv) AS avg_diff_mv, MAX(cell_diff_mv) AS max_diff_mv, MIN(cell_min_mv) AS min_mv FROM gb32960_cell_snapshots WHERE vin = ${vin:sqlstring} AND cell_min_idx IS NOT NULL GROUP BY cell_min_idx ORDER BY weakest_count DESC LIMIT 15"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "最近 50 条全量电芯体检快照",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 8, "w": 14, "x": 10, "y": 20 },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT gb_ts, soc_hv, pack_volt, pack_current, cell_diff_mv, cell_std_mv, cell_min_idx, cell_min_mv, cell_max_idx, cell_max_mv, temp_min_c, temp_max_c FROM gb32960_cell_snapshots WHERE vin = ${vin:sqlstring} ORDER BY observed_at DESC LIMIT 50"
+        }
+      ]
+    }
+  ]
+}

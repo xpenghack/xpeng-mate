@@ -4,6 +4,27 @@
 
 > 0.1.0 之前为内部开发阶段，没有公开发布版本。
 
+## [0.6.0] - 2026-12-29
+
+### 新增
+
+- **车端局域网直推接口与 T4G 低功耗节点融合（`local_ingest.py` / `server.py`）**：
+  - `xpengmate serve` 新增 `POST /api/ingest/local`（Bearer / `X-Ingest-Token` 鉴权、64 KiB 体积上限、ECU 休眠哨兵值清洗与时间/增量去重），自动合车至已有唯一车辆并保留云端独有字段（门锁/续航/胎压/座舱温度）。
+  - SQLite 与 `pg_sync.py` 扩展 `local_bms_samples` 与 `gb32960_cell_snapshots` 两张表；新增只读 `GET /api/bms`（支持 `--redact` VIN 脱敏）与自包含 `GET /bms` 全量电芯体检网页。
+- **GB/T 32960 150 节电芯深度体检与专业 BMS 诊断（`gb32960.py` / `analytics_ext.py`）**：
+  - 新增 `xpengmate import-gb32960 <path>` 子命令，纯标准库解码明文国标 `gb.txt` 帧（`0x01`–`0x09` 全量 150 节单体电压与 36 路温度探头）。
+  - 新增四项深度电池诊断算法：跨快照电芯长期偏移 Z-score 排行（定位持久短板电芯）、充放电阶跃整包等效直流内阻估算（`-ΔV / ΔI`）、36 探头热场温差与最热/最冷探头频次追踪、静置/低电流（`|I| ≤ 5 A`）SOC–总压基线分桶。
+  - `analytics_ext.py` 新增 `compute_local_bms_health`，统计真实 SOH、12V 小电瓶驻车最低压 / 偏低告警、DC-DC 补电周期计数（`dcdc_cycles`）、绝缘阻值、T4G RSRP/温度与 8155 唤醒占比；`webreport.py`（`/` 首页）按需渲染真实 BMS 与 T4G 健康卡并直链 `/bms`。
+- **Home Assistant 36 实体统一融合、BMS 告警包与第 8 份 Grafana 仪表盘**：
+  - `custom_components/xpeng_mate/` 扩充至 **36 实体 + 8 服务**，新增高压总压/电流/功率、车速、单体压差、动力电池极值温度、绝缘阻值、电机/电控温度、T4G RSRP/模组温度、`cdcu_awake`、`dcdc_active` 与 `gb32960_alarm`，并内置 2 分钟无更新自动归零防虚高。
+  - 归档 [homeassistant/packages/xpeng_mate_bms_alerts.yaml](homeassistant/packages/xpeng_mate_bms_alerts.yaml)（国标告警、>50mV 压差与充电完成汇总模板）。
+  - 新增第 8 份 Grafana 仪表盘 [grafana/dashboards/t4g-bms-cells.json](grafana/dashboards/t4g-bms-cells.json)（150 节电芯压差/σ、36 探头温差、12V 驻车压降与最弱电芯 Top 15）。
+
+### 修复与安全加固
+
+- **HACS 2.x 兼容**：移除 `hacs.json` 已废弃的 `render_readme` 字段并通过校验。
+- **二进制解码与入站硬化**：为 GB/T 32960 行/帧长及电芯/探头数设置上限（防畸形帧 DoS），过滤 `0xFE/0xFF` 哨兵索引与倒挂温压；`local_ingest.py` 拒绝控制字符 VIN、过滤荒谬时间戳并防护损坏 `cells_json`；新增 `tests/test_bms_deep_and_fuzz.py` 覆盖 300+ 随机/截断 fuzz 与并发写入。
+
 ## [0.5.0] - 2026-12-22
 
 ### 新增

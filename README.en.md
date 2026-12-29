@@ -29,12 +29,12 @@ Docs: [Core Library (zh)](docs/core.md) · [Architecture (zh)](docs/architecture
 
 - **Local Telemetry Archive with `raw_json`**: Collects vehicle metadata, live snapshots (odometer, SoC, range, charging, locks, HVAC, lat/lon, TPMS tire pressures), trip backfills & track points, charging sessions/samples, and daily energy reports into SQLite so derived metrics can always be recomputed offline.
 - **Built-In Lightweight Web Dashboard & Offline SVG Reports**:
-  - `xpengmate serve` (and `docker compose --profile web`): zero-dependency read-only HTTP dashboard bound to `127.0.0.1:8080` by default (override via `XPENG_BIND_ADDR`), serving `/`, `/api/status`, and `/healthz`; pass `--redact` to omit VIN, license plate, and coordinates from `/api/status`.
-  - `xpengmate html`: single-file air-gap HTML report with inline SVG charts (zero external CDN/fonts/scripts), including **4-corner tire pressure trends**, **charging power/SoC curves**, and an **offline SVG trip route map**.
-- **One-Command Docker Compose + Grafana Stack**: Multi-stage `Dockerfile`, `docker-compose.yml`, **7 pre-built Grafana dashboards** (Overview, Drives, Charges, States & Tire Pressures, Vampire Drain, Battery Health & Monthly Mileage, Charging Stats & Cost), PostgreSQL datasource provisioning, and idempotent SQLite-to-PostgreSQL sync (`xpengmate sync-pg` / `scripts/grafana_pg_sync.py`).
+  - `xpengmate serve` (and `docker compose --profile web`): zero-dependency HTTP dashboard bound to `127.0.0.1:8080` by default (override via `XPENG_BIND_ADDR`), serving `/` (with local BMS health cards), `/bms` (150-cell GB/T 32960 health report with drift Z-scores, pack DC resistance, 36-probe thermal spread & SOC–voltage curve), `/api/status`, `/api/bms`, `/healthz`, and authenticated `POST /api/ingest/local`; pass `--redact` to omit VIN, license plate, and coordinates.
+  - `xpengmate html` & `xpengmate import-gb32960`: single-file air-gap HTML reports with inline SVG charts (zero external CDN/fonts/scripts), including **4-corner tire pressure trends**, **charging power/SoC curves**, an **offline SVG trip route map**, and **150-cell GB/T 32960 diagnostics**.
+- **One-Command Docker Compose + Grafana Stack**: Multi-stage `Dockerfile`, `docker-compose.yml`, **8 pre-built Grafana dashboards** (Overview, Drives, Charges, States & Tire Pressures, Vampire Drain, Battery Health & Monthly Mileage, Charging Stats & Cost, and **T4G Low-Power Node & 150-Cell BMS Health**), PostgreSQL datasource provisioning, and idempotent SQLite-to-PostgreSQL sync (`xpengmate sync-pg` / `scripts/grafana_pg_sync.py`).
 - **Live Cloud Telemetry & TeslaMate-Grade Analytics**:
   - `xpengmate live-poll --loop`: fetches ephemeral TEE key pools on demand (`/biz/v5/secure/teeIndiv4App`), auto-rotates expiring tokens atomically (`0600`), polls live full-vehicle telemetry over TLS MQTT (`service_type=19`), adapts polling cadence (`60s` driving/charging ↔ `600–900s` idle), and automatically segments drives, charging sessions/curves, and geofence TOU electricity costs.
-  - `xpengmate analytics` & `xpengmate ha-dashboard`: computes vampire drain (with sentry correlation), projected 100% range degradation, monthly mileage, and charging cost rollups, and exports a ready-to-use 23-entity Home Assistant Lovelace V2 cockpit dashboard.
+  - `xpengmate analytics` & `xpengmate ha-dashboard`: computes vampire drain (with sentry correlation), projected 100% range degradation, monthly mileage, charging cost rollups, 12V resting battery & DC-DC top-up cycles, and exports a ready-to-use 36-entity Home Assistant Lovelace V2 cockpit dashboard.
 - **Smart Collector Daemon (`daemon`)**:
   - `--auto-refresh`: rotates expired tokens via `TokenRefresher` / `decide_refresh_failure` and atomically persists `0600` JSON or Vault (keeps 90-day refresh tokens alive across transient network drops); **requires an injected refresh transport and fails closed when none is wired**.
   - `--sampler-interval`: Adaptive polling via `SamplingPolicy` (faster while charging, relaxed while idle, jittered per VIN).
@@ -70,7 +70,7 @@ Docs: [Core Library (zh)](docs/core.md) · [Architecture (zh)](docs/architecture
 | --- | --- |
 | `src/` | Zero-dependency Python 3.9+ core package `xpengmate` (signing, TEE authz, collectors, SQLite storage, stats, HTML reports, MQTT, `CarLink`/`ControlGate`, CLI) |
 | `custom_components/` | HACS-ready Home Assistant integration `xpeng_mate` (`sqlite` read-only bridge, `offline` preview, `en`/`zh-Hans` translations, 8 control services & entities) |
-| `homeassistant/` | Companion Home Assistant frontend themes (dual-mode `xpeng-cockpit` and optional NERV/CRT `xpeng-eva` theme) |
+| `homeassistant/` | Companion Home Assistant frontend themes (`xpeng-cockpit` / `xpeng-eva`) and fused BMS alert package (`packages/xpeng_mate_bms_alerts.yaml`) |
 | `grafana/` | 7 pre-built Grafana dashboards (Overview, Drives, Charges, States, Vampire Drain, Battery Health, Charging Stats) + PostgreSQL datasource/dashboard provisioning |
 | `scripts/` | Operational utilities: `grafana_pg_sync.py`, `redline_scan.py`, `device_window_prep.py`, and sanitized self-extraction tools ([`scripts/extract/`](scripts/extract/README.md)) |
 | `docs/` | Architecture, core library reference, sanitization policy, device-window runbook, mobile protocol & extraction research ([`docs/research/`](docs/research/README.md)), and SVG visual assets (`docs/assets/`) |
@@ -193,7 +193,8 @@ XPENG_PG_DSN='postgresql://<user>:<pass>@<host>:5432/xpengmate' xpengmate --db x
 | `collect` | Run one full cycle (state + charging + trips + optional energy) | Yes | Yes |
 | `daemon` | Loop collection (`--interval`, `--sampler-interval`, `--auto-refresh`, `--geofence-file`, `--geofence-coord-system`, `--prune-days`, `--mqtt-*`) | Yes | Yes |
 | `html` | Render a single-file offline HTML report (inline SVG: TPMS / charging curves / trip track) | No | No |
-| `serve` | Launch the zero-dependency read-only Web Dashboard (`/`, `/api/status`, `/healthz`; defaults to `127.0.0.1:8080`; supports `--redact`) | No | No |
+| `serve` | Launch the zero-dependency Web Dashboard (`/`, `/bms`, `/api/status`, `/api/bms`, `/healthz`, and authenticated `POST /api/ingest/local`; supports `--redact`) | No | No |
+| `import-gb32960` | Import plaintext GB/T 32960 `gb.txt` frames (150-cell voltages & 36 temperature probes) with optional standalone HTML health report | No | No |
 | `sync-pg` | Idempotently sync SQLite to PostgreSQL for Grafana (supports `--dry-run`) | No* | No |
 | `geofence` | Manage local `0600` geofence JSON (`list` / `add` / `remove`; `--coord-system gcj02` auto-converts to WGS84) | No | No |
 | `login` | Print the 3-step SMS + captcha login protocol guide & backup import recommendation | No | No |
@@ -235,14 +236,14 @@ Copy `custom_components/xpeng_mate/` into your Home Assistant config directory's
 - **`offline` (preview)**: Validates plaintext XML under `data_dir/shared_prefs/` without opening network sockets and returns redacted dry-run envelopes (entity values remain unknown).
 - **MQTT Discovery (alternative)**: Use `xpengmate daemon --mqtt-broker ... --mqtt-alias ...` to publish telemetry and tire pressures via Home Assistant MQTT Discovery.
 
-### Entities & Control Services (23 Entities + 8 Services)
+### Entities & Control Services (36 Entities + 8 Services)
 
 - **Device tracker (1)**: Native `device_tracker` (`vehicle_tracker`) exposing WGS-84 coordinates for HA maps and `zone.home` automations, plus `gcj02_latitude` / `gcj02_longitude` attributes for zero-offset Amap deep links.
-- **Sensors (12)**: `battery`, `range`, `odometer`, `cabin_temperature`, `charge_status`, `charge_power` (with voltage/current attributes), `charge_time_remaining`, `location`, plus 4 TPMS tire pressure sensors (FL / FR / RL / RR, raw values marked `unverified`).
-- **Binary sensors (7)**: `is_locked`, `is_charging`, `is_plugged_in`, `trunk_open`, `doors_open`, `windows_open`, `sentry_mode`.
+- **Sensors (22)**: `battery`, `range`, `odometer`, `cabin_temperature`, `charge_status`, `charge_power`, `charge_time_remaining`, `location`, 4 TPMS tire pressure sensors (FL / FR / RL / RR), plus 10 fused vehicle-side BMS & T4G sensors (pack voltage/current/power, vehicle speed, cell voltage spread, pack min/max temperature, insulation resistance, motor temperature, T4G RSRP & module temperature) with automatic 2-minute staleness zeroing.
+- **Binary sensors (10)**: `is_locked`, `is_charging`, `is_plugged_in`, `trunk_open`, `doors_open`, `windows_open`, `sentry_mode`, `cdcu_awake`, `dcdc_active`, and `gb32960_alarm`.
 - **Control entities (3)**: `lock.door_lock`, `climate.air_conditioning` (16–32 °C, step 0.5), `switch.charging`.
 - **Control services (8)**: `find_vehicle`, `whistle`, `double_flash`, `open_trunk`, `close_trunk`, `start_vehicle`, `start_charging`, `stop_charging`.
-- **Companion Lovelace Dashboard & Themes**: Run `xpengmate ha-dashboard --out lovelace.xpeng-mate` (add `--with-eva-tab` or `--style eva` for the optional NERV CRT console) together with the bundled themes in `homeassistant/themes/` (`xpeng-cockpit` / `xpeng-cockpit-light` / `xpeng-eva`).
+- **Companion Lovelace Dashboard, Themes & BMS Alerts**: Run `xpengmate ha-dashboard --out lovelace.xpeng-mate` (add `--with-eva-tab` or `--style eva` for the optional NERV CRT console) together with the bundled themes in `homeassistant/themes/` and alert templates in [homeassistant/packages/xpeng_mate_bms_alerts.yaml](homeassistant/packages/xpeng_mate_bms_alerts.yaml).
 
 ### Home Assistant Dashboard Previews (Redacted)
 

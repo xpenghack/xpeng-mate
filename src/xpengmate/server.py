@@ -27,7 +27,8 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
-from .gb32960 import render_bms_cell_report_html
+from .analytics_ext import compute_local_bms_health
+from .gb32960 import build_cell_health_summary, render_bms_cell_report_html
 from .local_ingest import MAX_INGEST_BODY_BYTES, ingest_local_payload
 from .models import UNKNOWN_UNIT
 from .storage import Database
@@ -299,6 +300,33 @@ def dispatch_request(
             ensure_ascii=False,
             default=str,
         ).encode("utf-8")
+        return 200, "application/json; charset=utf-8", body
+
+    if route == "/api/bms":
+        vin = (query.get("vin") or [None])[0] or None
+        payload: Dict[str, Any] = {
+            "ok": True,
+            "version": __version__,
+            "generated_at": _utc_now_iso(),
+            "db_exists": db_path.exists(),
+            "redacted": bool(redact),
+        }
+        if db_path.exists():
+            db = Database(db_path, read_only=True)
+            try:
+                vehicles = db.vehicles()
+                target_vin = vin or (str(vehicles[0]["vin"]) if vehicles else None)
+                if target_vin:
+                    cell_summary = build_cell_health_summary(db, vin=target_vin)
+                    local_health = compute_local_bms_health(db, target_vin).to_dict()
+                    if redact:
+                        local_health["vin"] = _redact_vin(target_vin)
+                    payload["vin"] = _redact_vin(target_vin) if redact else target_vin
+                    payload["cell_health"] = cell_summary
+                    payload["local_bms_health"] = local_health
+            finally:
+                db.close()
+        body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
         return 200, "application/json; charset=utf-8", body
 
     if route in ("/", "/index.html"):

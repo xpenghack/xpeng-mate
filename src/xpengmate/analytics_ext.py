@@ -671,7 +671,206 @@ def compute_charge_costs(
 
 
 # ---------------------------------------------------------------------------
-# 5. Combined TeslaMate Summary
+# 5. Local BMS / 12V / DC-DC / T4G Health Analytics
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class LocalBmsHealthSummary:
+    """Aggregated local BMS, 12V resting battery, DC-DC top-up and T4G stats."""
+
+    vin: str
+    has_data: bool
+    sample_count: int
+    latest_observed_at: Optional[float]
+    latest_soh_nvm: Optional[float]
+    latest_soh_display: Optional[float]
+    latest_cell_diff_mv: Optional[int]
+    max_cell_diff_mv: Optional[int]
+    avg_cell_diff_mv: Optional[float]
+    latest_volt_12v: Optional[float]
+    min_volt_12v: Optional[float]
+    max_volt_12v: Optional[float]
+    low_12v_event_count: int
+    dcdc_active_samples: int
+    dcdc_observed_samples: int
+    dcdc_cycles: int
+    latest_insulation_kohm: Optional[int]
+    min_insulation_kohm: Optional[int]
+    avg_t4g_rsrp: Optional[float]
+    max_t4g_temp_c: Optional[float]
+    cdcu_awake_ratio: Optional[float]
+    gb_alarm_count: int
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "vin": self.vin,
+            "has_data": self.has_data,
+            "sample_count": self.sample_count,
+            "latest_observed_at": self.latest_observed_at,
+            "latest_soh_nvm": self.latest_soh_nvm,
+            "latest_soh_display": self.latest_soh_display,
+            "latest_cell_diff_mv": self.latest_cell_diff_mv,
+            "max_cell_diff_mv": self.max_cell_diff_mv,
+            "avg_cell_diff_mv": self.avg_cell_diff_mv,
+            "latest_volt_12v": self.latest_volt_12v,
+            "min_volt_12v": self.min_volt_12v,
+            "max_volt_12v": self.max_volt_12v,
+            "low_12v_event_count": self.low_12v_event_count,
+            "dcdc_active_samples": self.dcdc_active_samples,
+            "dcdc_observed_samples": self.dcdc_observed_samples,
+            "dcdc_cycles": self.dcdc_cycles,
+            "latest_insulation_kohm": self.latest_insulation_kohm,
+            "min_insulation_kohm": self.min_insulation_kohm,
+            "avg_t4g_rsrp": self.avg_t4g_rsrp,
+            "max_t4g_temp_c": self.max_t4g_temp_c,
+            "cdcu_awake_ratio": self.cdcu_awake_ratio,
+            "gb_alarm_count": self.gb_alarm_count,
+        }
+
+
+def compute_local_bms_health(
+    db: Database,
+    vin: str,
+    *,
+    low_12v_threshold_v: float = 12.2,
+) -> LocalBmsHealthSummary:
+    """Summarize ``local_bms_samples`` (real SOH, 12V battery, DC-DC, T4G)."""
+    has_tbl = db.aggregate(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_bms_samples'"
+    ).fetchone()
+    if has_tbl is None:
+        return LocalBmsHealthSummary(
+            vin=vin, has_data=False, sample_count=0, latest_observed_at=None,
+            latest_soh_nvm=None, latest_soh_display=None, latest_cell_diff_mv=None,
+            max_cell_diff_mv=None, avg_cell_diff_mv=None, latest_volt_12v=None,
+            min_volt_12v=None, max_volt_12v=None, low_12v_event_count=0,
+            dcdc_active_samples=0, dcdc_observed_samples=0, dcdc_cycles=0,
+            latest_insulation_kohm=None, min_insulation_kohm=None,
+            avg_t4g_rsrp=None, max_t4g_temp_c=None, cdcu_awake_ratio=None,
+            gb_alarm_count=0,
+        )
+
+    rows = db.aggregate(
+        "SELECT observed_at, soh_display, soh_nvm, cell_diff_mv, volt_12v, "
+        "insulation_kohm, raw_json "
+        "FROM local_bms_samples WHERE vin = ? "
+        "ORDER BY observed_at ASC",
+        (vin,),
+    ).fetchall()
+
+    if not rows:
+        return LocalBmsHealthSummary(
+            vin=vin, has_data=False, sample_count=0, latest_observed_at=None,
+            latest_soh_nvm=None, latest_soh_display=None, latest_cell_diff_mv=None,
+            max_cell_diff_mv=None, avg_cell_diff_mv=None, latest_volt_12v=None,
+            min_volt_12v=None, max_volt_12v=None, low_12v_event_count=0,
+            dcdc_active_samples=0, dcdc_observed_samples=0, dcdc_cycles=0,
+            latest_insulation_kohm=None, min_insulation_kohm=None,
+            avg_t4g_rsrp=None, max_t4g_temp_c=None, cdcu_awake_ratio=None,
+            gb_alarm_count=0,
+        )
+
+    latest_soh_nvm: Optional[float] = None
+    latest_soh_display: Optional[float] = None
+    latest_cell_diff: Optional[int] = None
+    diffs: List[int] = []
+    volts_12v: List[float] = []
+    ins_vals: List[int] = []
+    rsrp_vals: List[float] = []
+    t4g_temps: List[float] = []
+    cdcu_seen = 0
+    cdcu_awake = 0
+    dcdc_seen = 0
+    dcdc_active = 0
+    dcdc_cycles = 0
+    prev_dcdc = False
+    low_12v_events = 0
+    gb_alarms = 0
+
+    for row in rows:
+        s_nvm = _num(row["soh_nvm"])
+        if s_nvm is not None:
+            latest_soh_nvm = s_nvm
+        s_disp = _num(row["soh_display"])
+        if s_disp is not None:
+            latest_soh_display = s_disp
+        cdiff = _num(row["cell_diff_mv"])
+        if cdiff is not None:
+            cd_int = int(round(cdiff))
+            diffs.append(cd_int)
+            latest_cell_diff = cd_int
+        v12 = _num(row["volt_12v"])
+        if v12 is not None:
+            volts_12v.append(v12)
+            if v12 < low_12v_threshold_v:
+                low_12v_events += 1
+        ins = _num(row["insulation_kohm"])
+        if ins is not None:
+            ins_vals.append(int(round(ins)))
+
+        raw = _load_json(row["raw_json"])
+        dcdc_val = raw.get("dcdc_on")
+        if isinstance(dcdc_val, bool):
+            dcdc_seen += 1
+            if dcdc_val:
+                dcdc_active += 1
+                if not prev_dcdc:
+                    dcdc_cycles += 1
+            prev_dcdc = dcdc_val
+        elif v12 is not None:
+            # Infer DC-DC active when 12V bus is boosted >= 13.5V
+            inferred = v12 >= 13.5
+            dcdc_seen += 1
+            if inferred:
+                dcdc_active += 1
+                if not prev_dcdc:
+                    dcdc_cycles += 1
+            prev_dcdc = inferred
+
+        rsrp = _num(raw.get("t4g_rsrp"))
+        if rsrp is not None and -150.0 <= rsrp <= -30.0:
+            rsrp_vals.append(rsrp)
+        t4g_t = _num(raw.get("t4g_temp_c"))
+        if t4g_t is not None and -40.0 <= t4g_t <= 120.0:
+            t4g_temps.append(t4g_t)
+        awake_val = raw.get("cdcu_awake")
+        if isinstance(awake_val, bool):
+            cdcu_seen += 1
+            if awake_val:
+                cdcu_awake += 1
+        alarm_lvl = _num(raw.get("alarm_level"))
+        if alarm_lvl is not None and alarm_lvl > 0:
+            gb_alarms += 1
+
+    return LocalBmsHealthSummary(
+        vin=vin,
+        has_data=True,
+        sample_count=len(rows),
+        latest_observed_at=_num(rows[-1]["observed_at"]),
+        latest_soh_nvm=latest_soh_nvm,
+        latest_soh_display=latest_soh_display,
+        latest_cell_diff_mv=latest_cell_diff,
+        max_cell_diff_mv=max(diffs) if diffs else None,
+        avg_cell_diff_mv=round(sum(diffs) / len(diffs), 1) if diffs else None,
+        latest_volt_12v=volts_12v[-1] if volts_12v else None,
+        min_volt_12v=min(volts_12v) if volts_12v else None,
+        max_volt_12v=max(volts_12v) if volts_12v else None,
+        low_12v_event_count=low_12v_events,
+        dcdc_active_samples=dcdc_active,
+        dcdc_observed_samples=dcdc_seen,
+        dcdc_cycles=dcdc_cycles,
+        latest_insulation_kohm=ins_vals[-1] if ins_vals else None,
+        min_insulation_kohm=min(ins_vals) if ins_vals else None,
+        avg_t4g_rsrp=round(sum(rsrp_vals) / len(rsrp_vals), 1) if rsrp_vals else None,
+        max_t4g_temp_c=max(t4g_temps) if t4g_temps else None,
+        cdcu_awake_ratio=(round(cdcu_awake / cdcu_seen, 3) if cdcu_seen > 0 else None),
+        gb_alarm_count=gb_alarms,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 6. Combined TeslaMate Summary
 # ---------------------------------------------------------------------------
 
 
@@ -681,7 +880,7 @@ def build_teslamate_summary(
     *,
     default_rate: float = 0.0,
 ) -> Dict[str, Any]:
-    """Return a compact JSON-serializable dict combining all 4 analytics."""
+    """Return a compact JSON-serializable dict combining all analytics."""
     return {
         "vin": vin,
         "vampire_drain": compute_vampire_drain(db, vin).to_dict(),
@@ -690,6 +889,7 @@ def build_teslamate_summary(
         "charge_costs": compute_charge_costs(
             db, vin, default_rate=default_rate
         ).to_dict(),
+        "local_bms_health": compute_local_bms_health(db, vin).to_dict(),
     }
 
 
@@ -697,12 +897,14 @@ __all__ = [
     "BatteryDegradationPoint",
     "BatteryDegradationSummary",
     "ChargeCostSummary",
+    "LocalBmsHealthSummary",
     "MonthlyMileage",
     "VampireDrainSummary",
     "VampireDrainWindow",
     "build_teslamate_summary",
     "compute_battery_degradation",
     "compute_charge_costs",
+    "compute_local_bms_health",
     "compute_monthly_mileage",
     "compute_vampire_drain",
 ]

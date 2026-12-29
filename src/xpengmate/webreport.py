@@ -1223,6 +1223,10 @@ def _vehicle_section(db: Database, row: sqlite3.Row, index: int, *,
     parts.append(_section(f"{scope}能耗", f"{anchor}-energy",
                           consumption_html))
 
+    local_bms_html = _local_bms_section(db, vin, anchor=anchor)
+    if local_bms_html:
+        parts.append(local_bms_html)
+
     parts.append(_parking_section(db, vin, anchor=anchor, scope=scope,
                                   days=days, end_ms=end_ms))
 
@@ -1501,6 +1505,103 @@ color:var(--muted);font-size:12px}
 """
 
 
+def _local_bms_section(db: Database, vin: str, *, anchor: str) -> str:
+    """Render real vehicle-side BMS / T4G health tiles when local data exists.
+
+    Returns an empty string when no ``local_bms_samples`` or
+    ``gb32960_cell_snapshots`` rows exist so cloud-only or empty databases
+    stay completely unchanged.
+    """
+    latest_bms = db.latest_local_bms(vin)
+    cell_count = db.gb32960_cell_snapshot_count(vin)
+    if latest_bms is None and cell_count == 0:
+        return ""
+
+    from .analytics_ext import compute_local_bms_health
+
+    health = compute_local_bms_health(db, vin)
+    tiles: List[str] = []
+
+    soh_val = latest_bms["soh_nvm"] if latest_bms is not None else None
+    soh_src = "NVM 实测"
+    if soh_val is None and latest_bms is not None:
+        soh_val = latest_bms["soh_display"]
+        soh_src = "表显 SOH"
+    tiles.append(_tile(
+        "车端真实 BMS SOH",
+        f'<span class="num">{_esc(_fmt_num(soh_val, 1))}%</span>' if soh_val is not None else _na("本地样本未上报 SOH"),
+        note=soh_src if soh_val is not None else "待 DoIP / 本地直推上报",
+    ))
+
+    cdiff = latest_bms["cell_diff_mv"] if latest_bms is not None else None
+    diff_note = (
+        f"历史均值 {health.avg_cell_diff_mv} mV · 峰值 {health.max_cell_diff_mv} mV"
+        if health.max_cell_diff_mv is not None
+        else "来源：local_bms_samples"
+    )
+    tiles.append(_tile(
+        "电芯单体压差",
+        f'<span class="num">{int(cdiff)} mV</span>' if cdiff is not None else _na("暂无电芯压差"),
+        note=diff_note,
+    ))
+
+    v12 = latest_bms["volt_12v"] if latest_bms is not None else None
+    v12_note_parts: List[str] = []
+    if health.min_volt_12v is not None:
+        v12_note_parts.append(f"最低 {health.min_volt_12v:.2f} V")
+    if health.dcdc_cycles > 0:
+        v12_note_parts.append(f"DC-DC 补电 {health.dcdc_cycles} 次")
+    if health.low_12v_event_count > 0:
+        v12_note_parts.append(f"偏低告警 {health.low_12v_event_count} 次")
+    tiles.append(_tile(
+        "12V 小电瓶与 DC-DC",
+        f'<span class="num">{float(v12):.2f} V</span>' if v12 is not None else _na("暂无 12V 电压"),
+        note=" · ".join(v12_note_parts) or "用于观测驻车亏电与补电频次",
+    ))
+
+    ins = latest_bms["insulation_kohm"] if latest_bms is not None else None
+    tiles.append(_tile(
+        "高压绝缘阻值",
+        f'<span class="num">{int(ins):,} kΩ</span>' if ins is not None else _na("暂无绝缘阻值"),
+        note=(f"历史最低 {health.min_insulation_kohm:,} kΩ"
+              if health.min_insulation_kohm is not None else "GB/T 32960 0x01"),
+    ))
+
+    t4g_bits: List[str] = []
+    if health.avg_t4g_rsrp is not None:
+        t4g_bits.append(f"RSRP {health.avg_t4g_rsrp:.0f} dBm")
+    if health.max_t4g_temp_c is not None:
+        t4g_bits.append(f"峰值 {health.max_t4g_temp_c:.0f} °C")
+    if health.cdcu_awake_ratio is not None:
+        t4g_bits.append(f"8155 唤醒 {health.cdcu_awake_ratio * 100:.0f}%")
+    if t4g_bits or health.gb_alarm_count > 0:
+        tiles.append(_tile(
+            "T4G 节点与国标告警",
+            f'<span class="num">告警 {health.gb_alarm_count} 次</span>',
+            note=" · ".join(t4g_bits) or f"共 {health.sample_count} 条本地样本",
+        ))
+
+    if cell_count > 0:
+        tiles.append(_tile(
+            "全量电芯体检报告",
+            f'<a href="/bms">查看 {cell_count} 条全量电芯快照 →</a>',
+            note="150 节电芯偏移 Z-score · 36 探头热场 · 等效内阻",
+        ))
+
+    bms_ts = (
+        _fmt_sec(latest_bms["observed_at"])
+        if latest_bms is not None and latest_bms["observed_at"] is not None
+        else _NA
+    )
+    return _section(
+        "车端真实 BMS 与 T4G 健康",
+        f"{anchor}-local-bms",
+        '<div class="tiles">' + "".join(tiles) + "</div>",
+        note=f"数据来自本机局域网直推 / GB/T 32960 帧（非云端接口），"
+             f"最新采样 {bms_ts} UTC，共 {health.sample_count} 条 BMS 记录。",
+    )
+
+
 def _banner(distance_unit: str, energy_unit: str) -> str:
     return (
         '<div class="warn"><h2>⚠ 单位未经真机校准 —— 绝对值不可信</h2>'
@@ -1528,9 +1629,10 @@ def _footer(generated: str, window_label: str) -> str:
         f"生成时间 {generated}，统计窗口 {window_label}，时区 UTC。</p>"
         "<p>完全自包含：样式与图表以内联 CSS / SVG 写入，没有外部字体、"
         "脚本或任何网络请求，可在内网机器上离线打开，也可作为单个附件分发。</p>"
-        "<p>电池健康度（SOH、容量衰减、循环次数）在两个客户端二进制里零字段，"
-        "服务端也没有对应返回，因此本页不提供该区块——"
-        "「不提供」在这里是永久性结论，不是「尚未采集到」。</p>"
+        "<p>电池健康度（SOH、容量衰减、循环次数）在云端客户端接口里零字段，"
+        "服务端也没有对应返回；当接入车端局域网直推（<code>/api/ingest/local</code>）"
+        "或 <code>import-gb32960</code> 本地国标帧时，本页自动展示真实 BMS 区块并提供 "
+        "<code>/bms</code> 深度电芯体检页。</p>"
         "</footer>")
 
 
