@@ -4,7 +4,7 @@
 
 ## 当前态
 
-- **v0.7.0 已就绪**（已迁至 `xpenghack/xpeng-mate`，新增零外链 `/live` 交互驾驶舱、`/bms/diff` 双快照电芯去偏对比、`demo-db` 零凭据演示引擎、`bms-report` CLI、温度续航矩阵与 10%→80% 快充曲线分析、HA 官方 `diagnostics.py` 与 `--with-bms-tab` 专属视图），详见 [CHANGELOG.md](CHANGELOG.md)。
+- **v0.8.0 已就绪**（新增 GPX 1.1 / KML 2.2 / GeoJSON 行程轨迹导出与 `--redact` 防护、`/charges/compare` 多段快充曲线离线 SVG 对比、HA Repairs 健康告警与翻译键一致性测试、标准 `python -m xpengmate` 入口及 CI 冒烟与去重优化），详见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 已完成线
 

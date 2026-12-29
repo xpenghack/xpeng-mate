@@ -29,7 +29,7 @@
 
 - **全量车况采集与 `raw_json` 留存**：覆盖车辆列表、实时快照（里程、SoC、续航、充电、门锁、空调、经纬度、四轮胎压）、行程回补与轨迹点、充电会话/采样点及按日能耗报告；SQLite 幂等写入并保留原始 JSON，派生统计随时可离线重算。
 - **内置轻量 Web 看板 & TeslaMate 级纯离线 SVG 报表**：
-  - `xpengmate serve`（及 `docker compose --profile web`）：零第三方依赖 Web 看板，默认仅绑定 `127.0.0.1:8080`（可通过 `XPENG_BIND_ADDR` 调整），提供 `/`（含车端真实 BMS 健康卡的实时离线 HTML 报表）、`/bms`（150 节电芯深度体检页：长期偏移 Z-score / 等效直流内阻 / 36 探头热场 / SOC–总压基线）、`/api/status`、`/api/bms` 与 `/healthz`，以及可选鉴权的 `POST /api/ingest/local` 车端局域网直推接口；支持 `--redact` 隐藏 VIN / 车牌 / 坐标。
+  - `xpengmate serve`（及 `docker compose --profile web`）：零第三方依赖 Web 看板，默认仅绑定 `127.0.0.1:8080`（可通过 `XPENG_BIND_ADDR` 调整），提供 `/`（含车端真实 BMS 健康卡的实时离线 HTML 报表）、`/live`（零 CDN 交互驾驶舱）、`/bms`（150 节电芯深度体检页：长期偏移 Z-score / 等效直流内阻 / 36 探头热场 / SOC–总压基线）、`/bms/diff`（双快照去偏对比）、`/charges/compare`（多段快充曲线离线 SVG 叠加对比）、`/api/status`、`/api/bms`、`/api/trips/<id>.(gpx|kml|geojson)` 与 `/healthz`，以及可选鉴权的 `POST /api/ingest/local` 车端局域网直推接口；支持 `--redact` 隐藏 VIN / 车牌 / 坐标并禁止轨迹导出。
   - `xpengmate html` & `xpengmate import-gb32960`：单文件自包含内联 SVG 报表（零脚本/零外链），涵盖里程、SoC、能耗分桶、驻车耗电、**四轮胎压多曲线趋势**、**充电功率/SoC 采样曲线**、**最近行程等比离线 SVG 轨迹图**及 **150 节电芯 GB/T 32960 体检报告**。
 - **一键 Docker Compose + Grafana 全栈**：内置多阶段 `Dockerfile`、`docker-compose.yml`、Grafana **8 份**预置仪表盘（概览 / 行程与能耗 / 充电 / 状态与胎压 / 驻车掉电 Vampire Drain / 电池健康与月度里程 / 充电统计与成本 / **T4G 低功耗节点与 150 节电芯体检**）、PostgreSQL 自动数据源配置与 `xpengmate sync-pg`（及 `scripts/grafana_pg_sync.py`）幂等同步。
 - **智能守护进程（`daemon`）**：

@@ -20,6 +20,7 @@ from __future__ import annotations
 import hmac
 import html
 import json
+import re
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,6 +29,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
 from .analytics_ext import compute_local_bms_health
+from .charge_compare import build_charge_comparison, render_charge_compare_html
 from .gb32960 import (
     build_cell_health_summary,
     compare_cell_snapshots,
@@ -38,8 +40,11 @@ from .live_ui import render_live_cockpit_html
 from .local_ingest import MAX_INGEST_BODY_BYTES, ingest_local_payload
 from .models import UNKNOWN_UNIT
 from .storage import Database
+from .track_export import build_trips_geojson, render_trips_gpx, render_trips_kml
 from .vehicle_models import vehicle_model_label
 from .webreport import render_html
+
+_TRIP_TRACK_ROUTE_RE = re.compile(r"^/api/trips/(\d+)\.(gpx|kml|geojson)$")
 
 __all__ = [
     "DEFAULT_HOST",
@@ -413,6 +418,92 @@ def dispatch_request(
                 db.close()
         body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
         return 200, "application/json; charset=utf-8", body
+
+    trip_match = _TRIP_TRACK_ROUTE_RE.match(route)
+    if trip_match:
+        if redact:
+            body = json.dumps(
+                {
+                    "error": "redacted",
+                    "detail": "GPS track export is disabled in --redact mode",
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            return 403, "application/json; charset=utf-8", body
+        tid = int(trip_match.group(1))
+        fmt = trip_match.group(2)
+        vin = (query.get("vin") or [None])[0] or None
+        if not db_path.exists():
+            body = json.dumps({"error": "not_found", "trip_id": tid}, ensure_ascii=False).encode("utf-8")
+            return 404, "application/json; charset=utf-8", body
+        db = Database(db_path, read_only=True)
+        try:
+            vehicles = db.vehicles()
+            targets = [vin] if vin else [str(v["vin"]) for v in vehicles]
+            fc = build_trips_geojson(db, targets, trip_id=tid)
+            if not fc["features"]:
+                body = json.dumps({"error": "not_found", "trip_id": tid}, ensure_ascii=False).encode("utf-8")
+                return 404, "application/json; charset=utf-8", body
+            if fmt == "geojson":
+                return (
+                    200,
+                    "application/geo+json; charset=utf-8",
+                    json.dumps(fc, ensure_ascii=False).encode("utf-8"),
+                )
+            if fmt == "gpx":
+                return (
+                    200,
+                    "application/gpx+xml; charset=utf-8",
+                    render_trips_gpx(db, targets, trip_id=tid).encode("utf-8"),
+                )
+            return (
+                200,
+                "application/vnd.google-earth.kml+xml; charset=utf-8",
+                render_trips_kml(db, targets, trip_id=tid).encode("utf-8"),
+            )
+        finally:
+            db.close()
+
+    if route == "/api/charges/compare":
+        vin = (query.get("vin") or [None])[0] or None
+        limit_raw = (query.get("limit") or ["8"])[0]
+        try:
+            limit = max(1, min(20, int(limit_raw)))
+        except (TypeError, ValueError):
+            limit = 8
+        payload = {
+            "ok": True,
+            "version": __version__,
+            "generated_at": _utc_now_iso(),
+            "db_exists": db_path.exists(),
+            "redacted": bool(redact),
+        }
+        if db_path.exists():
+            db = Database(db_path, read_only=True)
+            try:
+                payload["comparison"] = build_charge_comparison(
+                    db, vin=vin, limit=limit, redact=redact
+                )
+            finally:
+                db.close()
+        body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
+        return 200, "application/json; charset=utf-8", body
+
+    if route in ("/charges/compare", "/charges-compare.html"):
+        if not db_path.exists():
+            return 200, "text/html; charset=utf-8", _empty_db_html(db_path).encode("utf-8")
+        vin = (query.get("vin") or [None])[0] or None
+        limit_raw = (query.get("limit") or ["8"])[0]
+        try:
+            limit = max(1, min(20, int(limit_raw)))
+        except (TypeError, ValueError):
+            limit = 8
+        db = Database(db_path, read_only=True)
+        try:
+            doc = render_charge_compare_html(db, vin=vin, limit=limit)
+        finally:
+            db.close()
+        return 200, "text/html; charset=utf-8", doc.encode("utf-8")
 
     if route in ("/live", "/live.html"):
         return 200, "text/html; charset=utf-8", render_live_cockpit_html().encode("utf-8")

@@ -454,13 +454,16 @@ def build_parser() -> argparse.ArgumentParser:
                      help="print a compact double-redacted Markdown snapshot "
                           "(<=4000 chars) safe to paste into a GitHub Issue")
 
-    ex = add("export", "write trips / charging / summary to CSV or JSON")
+    ex = add("export", "write trips / charging / summary to CSV, JSON, GPX, KML or GeoJSON")
     ex.add_argument("--dataset", choices=("trips", "charging", "summary"),
                     default="trips")
-    ex.add_argument("--format", choices=("csv", "json"), default="csv")
+    ex.add_argument("--format", choices=("csv", "json", "gpx", "kml", "geojson"),
+                    default="csv")
     ex.add_argument("--out", default=None,
                     help="output path (default: <dataset>.<format> in cwd)")
     ex.add_argument("--vin", default=None, help="one VIN (default: all)")
+    ex.add_argument("--trip-id", type=int, default=None,
+                    help="restrict GPX/KML/GeoJSON export to one trip_id")
 
     ck = add("check", "verify credentials and signing only")
     ck.add_argument("--redact", action="store_true", default=False,
@@ -1403,7 +1406,7 @@ def cmd_doctor(args) -> int:
 
 
 def cmd_export(args) -> int:
-    """Export trips, charging sessions or a summary as CSV or JSON."""
+    """Export trips, charging sessions or a summary as CSV/JSON/GPX/KML/GeoJSON."""
     from .export import (
         export_charging_sessions,
         export_trips,
@@ -1411,6 +1414,52 @@ def cmd_export(args) -> int:
         write_csv,
         write_json,
     )
+    from .track_export import (
+        build_trips_geojson,
+        render_trips_gpx,
+        render_trips_kml,
+        write_geojson_atomic,
+        write_text_atomic,
+    )
+
+    if args.format in ("gpx", "kml", "geojson"):
+        if args.dataset != "trips":
+            print(
+                f"--format {args.format} is only supported for --dataset trips",
+                file=sys.stderr,
+            )
+            return 2
+        db, db_exists = _open_readonly(args.db)
+        with db:
+            targets = ([args.vin] if args.vin
+                       else [row["vin"] for row in db.vehicles()])
+            if not targets:
+                print(
+                    f"nothing to export for dataset={args.dataset!r}"
+                    + ("" if db_exists else f" (no database at {args.db} — nothing "
+                                           f"has been collected yet)"),
+                    file=sys.stderr,
+                )
+                return 1
+            trip_id = getattr(args, "trip_id", None)
+            geojson_data = build_trips_geojson(db, targets, trip_id=trip_id)
+            feature_count = len(geojson_data["features"])
+            if feature_count == 0:
+                print(
+                    "no trips with GPS track points matched the filter",
+                    file=sys.stderr,
+                )
+                return 1
+            out = Path(args.out or f"{args.dataset}.{args.format}")
+            if args.format == "geojson":
+                write_geojson_atomic(geojson_data, out)
+            elif args.format == "gpx":
+                write_text_atomic(render_trips_gpx(db, targets, trip_id=trip_id), out)
+            else:
+                write_text_atomic(render_trips_kml(db, targets, trip_id=trip_id), out)
+        print(f"wrote {out} ({feature_count} track(s))")
+        return 0
+
     db, db_exists = _open_readonly(args.db)
     with db:
         # export_* take a single vin; --vin defaults to every vehicle, which is

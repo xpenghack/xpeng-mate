@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [master, main]
   pull_request:
 
 permissions:
@@ -34,7 +35,9 @@ jobs:
         run: |
           uv run python -m xpengmate demo-db --out /tmp/ci-demo.db --days 10
           uv run python -m xpengmate --db /tmp/ci-demo.db bms-report --format json > /dev/null
-          rm -f /tmp/ci-demo.db /tmp/ci-demo.db-shm /tmp/ci-demo.db-wal
+          uv run python -m xpengmate --db /tmp/ci-demo.db export --dataset trips --format gpx --out /tmp/ci-trips.gpx
+          uv run python -m xpengmate --db /tmp/ci-demo.db export --dataset trips --format geojson --out /tmp/ci-trips.geojson
+          rm -f /tmp/ci-demo.db /tmp/ci-demo.db-shm /tmp/ci-demo.db-wal /tmp/ci-trips.gpx /tmp/ci-trips.geojson
 
   ha:
     name: Home Assistant integration

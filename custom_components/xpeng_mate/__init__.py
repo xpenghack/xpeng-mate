@@ -15,6 +15,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import DEFAULT_SCAN_INTERVAL, DOMAIN
 from .models import VehicleStatus
+from .repairs import async_clear_repair_issues, async_sync_repair_issues
 from .transport import OfflineTransport, RequestTransport, SqliteBridgeTransport
 from .xpeng_client import XPengClient
 
@@ -147,12 +148,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return False
 
     # --- Single coordinator for all platforms ---------------------------
+    async def _async_update_with_repairs() -> VehicleStatus:
+        status = await client.async_update()
+        async_sync_repair_issues(hass, entry, status)
+        return status
+
     coordinator: DataUpdateCoordinator[VehicleStatus] = DataUpdateCoordinator(
         hass,
         _LOGGER,
         config_entry=entry,
         name="xpeng_mate_vehicle",
-        update_method=client.async_update,
+        update_method=_async_update_with_repairs,
         update_interval=timedelta(seconds=scan_interval),
     )
     await coordinator.async_config_entry_first_refresh()
@@ -186,6 +192,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
+        async_clear_repair_issues(hass, entry)
         entry_data = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
         if entry_data is not None:
             coordinator: DataUpdateCoordinator = entry_data["coordinator"]

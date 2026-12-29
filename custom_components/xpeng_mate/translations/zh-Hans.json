@@ -163,5 +163,15 @@
       "name": "停止充电",
       "description": "远程停止车辆充电。"
     }
+  },
+  "issues": {
+    "stale_telemetry": {
+      "title": "车辆遥测数据长时间未更新",
+      "description": "XPengMate 已超过 {hours} 小时未收到新的车辆遥测数据，请检查本地采集器或 T4G 上报服务运行状态。"
+    },
+    "gb32960_alarm_active": {
+      "title": "检测到国标 GB/T 32960 告警（级别 {level}）",
+      "description": "最新 BMS 遥测上报了 GB/T 32960 告警（级别 {level}），请及时查看车机仪表盘与 BMS 电芯体检报告。"
+    }
   }
 }

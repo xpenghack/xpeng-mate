@@ -69,6 +69,7 @@ def render_live_cockpit_html() -> str:
       <a class="pill" href="/">静态总览</a>
       <a class="pill" href="/bms">150 电芯体检</a>
       <a class="pill" href="/bms/diff">双快照对比</a>
+      <a class="pill" href="/charges/compare">快充曲线对比</a>
       <button id="refreshBtn" type="button">立即刷新</button>
     </nav>
   </header>

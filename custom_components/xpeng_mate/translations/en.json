@@ -163,5 +163,15 @@
       "name": "Stop charging",
       "description": "Stop charging the vehicle."
     }
+  },
+  "issues": {
+    "stale_telemetry": {
+      "title": "Vehicle telemetry is stale",
+      "description": "XPengMate has not received fresh vehicle telemetry for {hours} hours. Check that the local collector or T4G ingest service is running."
+    },
+    "gb32960_alarm_active": {
+      "title": "GB/T 32960 vehicle alarm active (level {level})",
+      "description": "The latest BMS telemetry reported a GB/T 32960 alarm (level {level}). Inspect the vehicle dashboard and BMS health report."
+    }
   }
 }

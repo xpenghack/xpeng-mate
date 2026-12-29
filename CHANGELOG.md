@@ -4,6 +4,24 @@
 
 > 0.1.0 之前为内部开发阶段，没有公开发布版本。
 
+## [0.8.0] - 2026-12-29
+
+### 新增
+
+- **行程 GPS 轨迹标准格式导出（`track_export.py` / `cli.py` / `server.py`）**：
+  - `xpengmate export --dataset trips` 新增 `--format gpx|kml|geojson` 与 `--trip-id <id>`，纯标准库生成合规 GPX 1.1、KML 2.2 与 RFC 7946 GeoJSON 轨迹文件并原子落盘，过滤非有限/越界坐标。
+  - `xpengmate serve` 新增 `GET /api/trips/<id>.gpx`、`GET /api/trips/<id>.kml` 与 `GET /api/trips/<id>.geojson`；开启 `--redact` 时强制返回 `403 redacted`，防止脱敏站点泄漏轨迹坐标。
+- **多段快充曲线叠加对比（`charge_compare.py` / `server.py`）**：
+  - 新增 `GET /charges/compare`（零 CDN 暗色离线 HTML + 多色内联 SVG 叠加多场 SOC–功率曲线，高亮 10%–80% 快充核心区间并汇总峰值功率、10%–80% 均功与充入电量）与 `GET /api/charges/compare` JSON 接口；并在 `/live`、`/bms`、`/bms/diff` 补充互相导航链接。
+- **Home Assistant Repairs 健康告警与三份翻译键对齐校验（`repairs.py`）**：
+  - 新增 `custom_components/xpeng_mate/repairs.py`，当 SQLite 遥测超过 6 小时未更新（`stale_telemetry`）或国标 GB/T 32960 告警激活（`gb32960_alarm_active`）时自动写入 HA Repairs，恢复正常或卸载条目时自动清除；不依赖 `homeassistant` 即可独立导入测试。
+  - `strings.json`、`translations/en.json`、`translations/zh-Hans.json` 补全 `issues` 词条，并在 `tests/test_v08_tracks_charges_repairs.py` 加入三份翻译文件的递归键全量一致性校验。
+- **标准包入口 `python -m xpengmate`（`__main__.py`）**：支持直接通过 `python -m xpengmate ...` 调用 CLI。
+
+### 修复
+
+- **CI 修复与去重（`.github/workflows/ci.yml`）**：补齐 `xpengmate.__main__` 修复 CI `Demo DB & BMS report smoke` 步骤，新增 GPX/GeoJSON 导出冒烟检查，并将 `ci.yml` 的 `push` 触发收敛至 `branches: [master, main]`，消除打 tag 时与 `Release` 工作流的重复测试运行。
+
 ## [0.7.0] - 2026-12-29
 
 ### 新增

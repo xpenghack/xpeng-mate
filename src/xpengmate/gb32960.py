@@ -1040,7 +1040,7 @@ def render_bms_cell_report_html(db: Database, *, vin: Optional[str] = None) -> s
 <body>
 <div class="wrap">
   <h1>{model_lbl} · {lat['cell_count']} 节动力电芯健康体检 <span class="badge">{html.escape(summary['grade'])}</span></h1>
-  <div class="sub">VIN: {html.escape(summary['vin_masked'])} · 覆盖区间: {html.escape(summary['first_ts'])} ~ {html.escape(summary['latest_ts'])} · 快照数: {summary['snapshot_count']} · <a href="/">← 返回总览</a> · <a href="/live">实时驾驶舱</a> · <a href="/bms/diff">双快照电芯对比</a></div>
+  <div class="sub">VIN: {html.escape(summary['vin_masked'])} · 覆盖区间: {html.escape(summary['first_ts'])} ~ {html.escape(summary['latest_ts'])} · 快照数: {summary['snapshot_count']} · <a href="/">← 返回总览</a> · <a href="/live">实时驾驶舱</a> · <a href="/bms/diff">双快照电芯对比</a> · <a href="/charges/compare">快充曲线对比</a></div>
 
   <div class="kpis">
     <div class="kpi"><div class="lbl">最新单体压差</div><div class="val">{lat['cell_diff_mv']} mV</div><div class="hint">区间均值 {st['avg_diff_mv']} mV / 峰值 {st['max_diff_mv']} mV</div></div>
@@ -1324,7 +1324,7 @@ def render_bms_diff_html(
 <body>
 <div class="wrap">
   <h1>{diff['cell_count']} 节电芯双快照偏移对比（均值去偏 ΔmV）</h1>
-  <div class="sub">VIN: {html.escape(diff['vin_masked'])} · 间隔 {diff['elapsed_hours']} 小时 · <a href="/">← 返回总览</a> · <a href="/live">实时驾驶舱</a> · <a href="/bms">电芯体检</a></div>
+  <div class="sub">VIN: {html.escape(diff['vin_masked'])} · 间隔 {diff['elapsed_hours']} 小时 · <a href="/">← 返回总览</a> · <a href="/live">实时驾驶舱</a> · <a href="/bms">电芯体检</a> · <a href="/charges/compare">快充曲线对比</a></div>
 
   <div class="card">
     <form method="get" action="/bms/diff">
