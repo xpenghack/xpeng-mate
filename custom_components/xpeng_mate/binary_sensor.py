@@ -157,9 +157,9 @@ class XPengWindowsOpen(XPengBinaryBase):
 
 
 class XPengSentryMode(XPengBinaryBase):
-    """Whether sentry mode is active."""
+    """Whether sentry mode is active (RUNNING: on = armed/running)."""
 
-    _attr_device_class = BinarySensorDeviceClass.SAFETY
+    _attr_device_class = getattr(BinarySensorDeviceClass, "RUNNING", None)
     _attr_icon = "mdi:shield-car"
 
     def __init__(self, coordinator: Any, entry: ConfigEntry) -> None:

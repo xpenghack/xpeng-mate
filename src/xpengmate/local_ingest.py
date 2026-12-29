@@ -11,6 +11,7 @@ existing Web/Grafana/HA view) and high-resolution ``local_bms_samples`` rows
 from __future__ import annotations
 
 import math
+import re
 import time
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
@@ -119,10 +120,23 @@ def _parse_observed_at(payload: Mapping[str, Any]) -> float:
     return val
 
 
+_VIN_RE = re.compile(r"^[A-Za-z0-9_.:-]{4,32}$")
+_UNSAFE_HTML_CHARS = str.maketrans("", "", "<>\"'&")
+
+
 def _valid_vin(value: str) -> bool:
-    if not (4 <= len(value) <= 32):
-        return False
-    return all(32 <= ord(ch) < 127 for ch in value)
+    return bool(_VIN_RE.match(value))
+
+
+def _sanitize_text(value: Any, *, max_len: int) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = "".join(
+        ch for ch in str(value) if ord(ch) >= 32 and ord(ch) != 127
+    ).translate(_UNSAFE_HTML_CHARS).strip()
+    if not cleaned:
+        return None
+    return cleaned[:max_len]
 
 
 def _extract_tires(payload: Mapping[str, Any]) -> Dict[str, Optional[float]]:
@@ -163,8 +177,8 @@ def ingest_local_payload(
         fallback_vin = (default_vin or "").strip()
         if _valid_vin(fallback_vin):
             vin = fallback_vin
-        else:
-            probe_db = Database(db_path)
+        elif Path(db_path).exists():
+            probe_db = Database(db_path, read_only=True)
             try:
                 existing = probe_db.vehicles()
                 if len(existing) == 1:
@@ -177,15 +191,15 @@ def ingest_local_payload(
             if _valid_vin(alias_s):
                 vin = alias_s
     if not _valid_vin(vin):
-        raise ValueError("vin (or device_id) must be 4..32 printable ASCII characters")
+        raise ValueError("vin (or device_id) must match ^[A-Za-z0-9_.:-]{4,32}$")
 
-    source = str(_first_present(payload, "source") or "local-vehicle").strip()[:64]
+    source = _sanitize_text(_first_present(payload, "source"), max_len=64) or "local-vehicle"
     observed_at = _parse_observed_at(payload)
     force = bool(payload.get("force", False))
 
-    model_code = str(_first_present(payload, "vehicle_type_code", "model_code") or "F30").strip()[:32]
-    model_name = _first_present(payload, "vehicle_type_name", "model_name")
-    plate_no = _first_present(payload, "plate_no")
+    model_code = _sanitize_text(_first_present(payload, "vehicle_type_code", "model_code"), max_len=32) or "F30"
+    model_name = _sanitize_text(_first_present(payload, "vehicle_type_name", "model_name"), max_len=64)
+    plate_no = _sanitize_text(_first_present(payload, "plate_no"), max_len=32)
 
     odometer_km = sanitize_float(
         _first_present(payload, "odometer_km", "total_mileage"),

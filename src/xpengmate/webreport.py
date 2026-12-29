@@ -1022,9 +1022,16 @@ def _parking_section(db: Database, vin: str, *, anchor: str, scope: str,
              "若服务端值实为累计，总量会偏大。单位未经真机校准。")
 
 
+def _redact_vin(vin: Any) -> str:
+    if not isinstance(vin, str) or len(vin) <= 8:
+        return "***"
+    return f"{vin[:4]}***{vin[-4:]}"
+
+
 def _vehicle_section(db: Database, row: sqlite3.Row, index: int, *,
                      days: int, start_ms: Optional[int],
-                     start_s: Optional[float], end_ms: int
+                     start_s: Optional[float], end_ms: int,
+                     redact: bool = False
                      ) -> Tuple[str, str, str]:
     """Render one vehicle. Returns ``(html, distance_unit, energy_unit)``.
 
@@ -1111,16 +1118,17 @@ def _vehicle_section(db: Database, row: sqlite3.Row, index: int, *,
     model_label = vehicle_model_label(
         row["vehicle_type_code"], row["vehicle_type_name"]
     )
+    display_vin = _redact_vin(vin) if redact else vin
     parts: List[str] = [
         f'<h2 id="{anchor}"><a class="anchor" href="#{anchor}">#</a>'
         f'{_esc(model_label or "未命名车型")}'
-        f'<span class="vin">{_esc(vin)}</span></h2>']
+        f'<span class="vin">{_esc(display_vin)}</span></h2>']
     if scope == _SCOPE_ALL:
         parts.append(_window_fallback_note(db, vin, days))
 
     # -- current state -------------------------------------------------------
     tiles: List[str] = []
-    if row["plate_no"]:
+    if row["plate_no"] and not redact:
         tiles.append(_tile("车牌", _esc(row["plate_no"]), "服务端车辆信息"))
     if latest is None:
         tiles.append(_tile("当前状态", _NO_DATA, "数据库里还没有状态快照"))
@@ -1323,19 +1331,25 @@ def _vehicle_section(db: Database, row: sqlite3.Row, index: int, *,
              "因此本页不做任何换算。"))
 
     # -- latest trip track inline SVG ----------------------------------------
-    track_trip_id, track_pts = _latest_trip_track(db, vin)
-    if track_trip_id is not None and len(track_pts) >= 2:
-        track_body = _track_map_svg(
-            track_trip_id,
-            track_pts,
-            caption=f"数据源 trip_track_points · 共 {len(track_pts)} 个轨迹点 · "
-                    "纯离线 SVG 等比归一化绘制（零外部地图瓦片请求）",
+    if redact:
+        track_body = _empty(
+            "已脱敏隐藏",
+            "redact 模式下隐藏行程 GPS 轨迹",
         )
     else:
-        track_body = _empty(
-            _NO_DATA,
-            "trip_track_points 中暂无可绘制的行程轨迹点（需含至少 2 个坐标点）",
-        )
+        track_trip_id, track_pts = _latest_trip_track(db, vin)
+        if track_trip_id is not None and len(track_pts) >= 2:
+            track_body = _track_map_svg(
+                track_trip_id,
+                track_pts,
+                caption=f"数据源 trip_track_points · 共 {len(track_pts)} 个轨迹点 · "
+                        "纯离线 SVG 等比归一化绘制（零外部地图瓦片请求）",
+            )
+        else:
+            track_body = _empty(
+                _NO_DATA,
+                "trip_track_points 中暂无可绘制的行程轨迹点（需含至少 2 个坐标点）",
+            )
     parts.append(_section(
         "最近行程离线轨迹", f"{anchor}-track",
         track_body,
@@ -1637,11 +1651,13 @@ def _footer(generated: str, window_label: str) -> str:
 
 
 def render_html(db: Database, vin: Optional[str] = None, *,
-                days: int = 30) -> str:
+                days: int = 30, redact: bool = False) -> str:
     """Render the whole database, or one vehicle, as a single HTML document.
 
     ``days`` bounds the window; ``0`` or less means all recorded history.
     ``vin=None`` renders every vehicle, each as its own section.
+    ``redact=True`` masks VINs, strips license plates, hides the local DB
+    filesystem path, and omits the GPS trip route SVG.
 
     Raises :class:`~xpengmate.errors.ConfigurationError` for a VIN the
     database has never seen — that is a bad argument rather than missing data,
@@ -1664,9 +1680,10 @@ def render_html(db: Database, vin: Optional[str] = None, *,
     nav = ""
     if len(rows) > 1:
         nav = ('<nav class="nav">'
-               + "".join(f'<a href="#veh-{i}">'
-                         f'{_esc(r["vehicle_type_name"] or r["vin"])}</a>'
-                         for i, r in enumerate(rows))
+               + "".join(
+                   f'<a href="#veh-{i}">'
+                   f'{_esc(r["vehicle_type_name"] or (_redact_vin(r["vin"]) if redact else r["vin"]))}</a>'
+                   for i, r in enumerate(rows))
                + "</nav>")
 
     distance_units: Set[str] = set()
@@ -1674,7 +1691,7 @@ def render_html(db: Database, vin: Optional[str] = None, *,
     if rows:
         rendered = [_vehicle_section(db, row, index, days=days,
                                      start_ms=start_ms, start_s=start_s,
-                                     end_ms=end_ms)
+                                     end_ms=end_ms, redact=redact)
                     for index, row in enumerate(rows)]
         body = "".join(item[0] for item in rendered)
         for _, section_distance, section_energy in rendered:
@@ -1686,6 +1703,7 @@ def render_html(db: Database, vin: Optional[str] = None, *,
             "先运行 xpengmate collect（需要凭据与网络）；"
             "本命令只读本地数据库，不发出任何请求")
 
+    source_label = "<redacted>" if redact else str(db.path)
     return (
         "<!DOCTYPE html>\n"
         '<html lang="zh-CN"><head><meta charset="utf-8">'
@@ -1694,7 +1712,7 @@ def render_html(db: Database, vin: Optional[str] = None, *,
         "<title>xpengmate 车辆报告</title>"
         f"<style>{_CSS}</style></head><body><div class=\"wrap\">"
         "<h1>xpengmate 车辆报告</h1>"
-        f'<p class="submeta">数据源 {_esc(db.path)} · 生成于 {generated} · '
+        f'<p class="submeta">数据源 {_esc(source_label)} · 生成于 {generated} · '
         f"窗口 {window_label} · 时区 UTC</p>"
         + _banner(_one(distance_units), _one(energy_units))
         + nav + body + _footer(generated, window_label)

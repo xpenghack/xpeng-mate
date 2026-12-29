@@ -34,6 +34,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import __version__
 from .analytics_ext import compute_local_bms_health
 from .charge_compare import build_charge_comparison, render_charge_compare_html
+from .errors import ConfigurationError
 from .gb32960 import (
     build_cell_health_summary,
     compare_cell_snapshots,
@@ -41,10 +42,15 @@ from .gb32960 import (
     render_bms_diff_html,
 )
 from .live_ui import render_live_cockpit_html
-from .local_ingest import MAX_INGEST_BODY_BYTES, ingest_local_payload
+from .local_ingest import MAX_INGEST_BODY_BYTES, ingest_local_payload, sanitize_float
 from .models import UNKNOWN_UNIT
 from .storage import Database
-from .track_export import build_trips_geojson, render_trips_gpx, render_trips_kml
+from .track_export import (
+    build_geojson_from_tracks,
+    fetch_trip_tracks,
+    render_gpx_from_tracks,
+    render_kml_from_tracks,
+)
 from .vehicle_models import vehicle_model_label
 from .webreport import render_html
 
@@ -67,12 +73,25 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8080
 DEFAULT_DAYS = 30
 _MAX_DAYS = 3650
+_REQUEST_SOCKET_TIMEOUT_S = 15.0
+_REQUEST_QUEUE_SIZE = 32
+_MAX_CONCURRENT_REQUESTS = 32
 
 _SECURITY_HEADERS = (
     ("Cache-Control", "no-store"),
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "no-referrer"),
 )
+_CSP_HTML = (
+    "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+    "img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+)
+_CSP_HTML_STATIC = (
+    "default-src 'self'; style-src 'unsafe-inline'; script-src 'none'; "
+    "img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+)
+_CSP_DEFAULT = "default-src 'none'; frame-ancestors 'none'"
 
 
 def _utc_now_iso() -> str:
@@ -264,8 +283,12 @@ def build_status_payload(db_path: Path, *, redact: bool = False) -> Dict[str, An
     return payload
 
 
-def _empty_db_html(db_path: Path) -> str:
-    safe_path = html.escape(str(db_path), quote=True)
+def _empty_db_html(db_path: Path, *, redact: bool = False) -> str:
+    if redact:
+        db_line = "<p>数据库文件尚未创建（脱敏模式下已隐藏本地路径）</p>"
+    else:
+        safe_path = html.escape(str(db_path), quote=True)
+        db_line = f"<p>数据库文件尚未创建：<code>{safe_path}</code></p>"
     return (
         "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -276,7 +299,7 @@ def _empty_db_html(db_path: Path) -> str:
         "border-radius:12px;padding:28px}code{background:#0f172a;padding:2px 6px;"
         "border-radius:4px;color:#38bdf8}</style></head><body><div class='card'>"
         "<h1>XPengMate Dashboard</h1>"
-        f"<p>数据库文件尚未创建：<code>{safe_path}</code></p>"
+        f"{db_line}"
         "<p>请先运行 <code>xpengmate collect</code> 或 <code>xpengmate daemon</code> "
         "采集遥测数据，刷新此页面即可查看离线图表。</p>"
         "</div></body></html>"
@@ -446,11 +469,14 @@ def dispatch_request(
         try:
             vehicles = db.vehicles()
             targets = [vin] if vin else [str(v["vin"]) for v in vehicles]
-            fc = build_trips_geojson(db, targets, trip_id=tid)
-            if not fc["features"]:
+            tracks: List[Dict[str, Any]] = []
+            for target_vin in targets:
+                tracks.extend(fetch_trip_tracks(db, target_vin, trip_id=tid))
+            if not any(tr.get("points") for tr in tracks):
                 body = json.dumps({"error": "not_found", "trip_id": tid}, ensure_ascii=False).encode("utf-8")
                 return 404, "application/json; charset=utf-8", body
             if fmt == "geojson":
+                fc = build_geojson_from_tracks(tracks)
                 return (
                     200,
                     "application/geo+json; charset=utf-8",
@@ -460,12 +486,12 @@ def dispatch_request(
                 return (
                     200,
                     "application/gpx+xml; charset=utf-8",
-                    render_trips_gpx(db, targets, trip_id=tid).encode("utf-8"),
+                    render_gpx_from_tracks(tracks).encode("utf-8"),
                 )
             return (
                 200,
                 "application/vnd.google-earth.kml+xml; charset=utf-8",
-                render_trips_kml(db, targets, trip_id=tid).encode("utf-8"),
+                render_kml_from_tracks(tracks).encode("utf-8"),
             )
         finally:
             db.close()
@@ -497,7 +523,7 @@ def dispatch_request(
 
     if route in ("/charges/compare", "/charges-compare.html"):
         if not db_path.exists():
-            return 200, "text/html; charset=utf-8", _empty_db_html(db_path).encode("utf-8")
+            return 200, "text/html; charset=utf-8", _empty_db_html(db_path, redact=redact).encode("utf-8")
         vin = (query.get("vin") or [None])[0] or None
         limit_raw = (query.get("limit") or ["8"])[0]
         try:
@@ -516,7 +542,7 @@ def dispatch_request(
 
     if route in ("/bms/diff", "/bms-diff.html"):
         if not db_path.exists():
-            return 200, "text/html; charset=utf-8", _empty_db_html(db_path).encode("utf-8")
+            return 200, "text/html; charset=utf-8", _empty_db_html(db_path, redact=redact).encode("utf-8")
         vin = (query.get("vin") or [None])[0] or None
         older_ts = _parse_optional_float((query.get("older") or [None])[0])
         newer_ts = _parse_optional_float((query.get("newer") or [None])[0])
@@ -529,19 +555,23 @@ def dispatch_request(
 
     if route in ("/", "/index.html"):
         if not db_path.exists():
-            return 200, "text/html; charset=utf-8", _empty_db_html(db_path).encode("utf-8")
+            return 200, "text/html; charset=utf-8", _empty_db_html(db_path, redact=redact).encode("utf-8")
         days = _parse_days((query.get("days") or [None])[0], default_days)
         vin = (query.get("vin") or [None])[0] or None
         db = Database(db_path, read_only=True)
         try:
-            doc = render_html(db, vin=vin, days=days)
+            try:
+                doc = render_html(db, vin=vin, days=days, redact=redact)
+            except ConfigurationError:
+                body = json.dumps({"error": "not_found"}, ensure_ascii=False).encode("utf-8")
+                return 404, "application/json; charset=utf-8", body
         finally:
             db.close()
         return 200, "text/html; charset=utf-8", doc.encode("utf-8")
 
     if route in ("/bms", "/bms.html"):
         if not db_path.exists():
-            return 200, "text/html; charset=utf-8", _empty_db_html(db_path).encode("utf-8")
+            return 200, "text/html; charset=utf-8", _empty_db_html(db_path, redact=redact).encode("utf-8")
         vin = (query.get("vin") or [None])[0] or None
         db = Database(db_path, read_only=True)
         try:
@@ -613,23 +643,45 @@ class CloudPiggybackTrigger:
         self._last_triggered_at: float = 0.0
 
     @staticmethod
+    def _is_truthy_flag(val: Any) -> bool:
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, (int, float)):
+            # Only explicit binary flag 1 is truthy; reject ECU sleep sentinels (255, -1, Inf, NaN).
+            return val == 1
+        if isinstance(val, str):
+            return val.strip().lower() in ("1", "true", "yes", "on")
+        return False
+
+    @staticmethod
     def classify_wakeup(payload: Mapping[str, Any]) -> Optional[str]:
         """Return ``'active'``, ``'parked'``, or ``None`` (do not trigger).
 
-        Strictly ignores stale heartbeats (``gb_stale=True``) so a sleeping
-        vehicle is never disturbed.
+        Strictly ignores stale heartbeats (truthy ``gb_stale``) and rejects
+        ECU sleep sentinels / ``bool`` coercions so a sleeping vehicle is
+        never disturbed.
         """
         if not isinstance(payload, Mapping):
             return None
-        if payload.get("gb_stale") is True:
+        if CloudPiggybackTrigger._is_truthy_flag(payload.get("gb_stale")):
             return None
 
-        speed = payload.get("speed_kmh")
-        speed_f = float(speed) if isinstance(speed, (int, float)) else 0.0
-        curr = payload.get("pack_current")
-        curr_f = float(curr) if isinstance(curr, (int, float)) else 0.0
-        charging = bool(payload.get("charging"))
-        dcdc_on = bool(payload.get("dcdc_on") or payload.get("dcdc_active"))
+        speed_s = sanitize_float(
+            payload.get("speed_kmh"), lo=0.0, hi=350.0, reject_sentinels=True
+        )
+        speed_f = speed_s if speed_s is not None else 0.0
+        curr_s = sanitize_float(
+            payload.get("pack_current"), lo=-1500.0, hi=1500.0, reject_sentinels=True
+        )
+        # Reject negative byte/word sentinel magnitudes (-255, -1000, -65535) as well.
+        if curr_s is not None and abs(curr_s) in (255.0, 65535.0):
+            curr_s = None
+        curr_f = curr_s if curr_s is not None else 0.0
+        charging = CloudPiggybackTrigger._is_truthy_flag(payload.get("charging"))
+        dcdc_on = (
+            CloudPiggybackTrigger._is_truthy_flag(payload.get("dcdc_on"))
+            or CloudPiggybackTrigger._is_truthy_flag(payload.get("dcdc_active"))
+        )
         ev = str(payload.get("t4g_event") or "").strip().lower()
 
         if charging or speed_f > 0.5 or abs(curr_f) >= 1.5:
@@ -797,13 +849,65 @@ def build_server(
     resolved = Path(db_path)
     ingest_enabled = bool(allow_local_ingest or (ingest_token or "").strip())
 
+    class _HardenedHTTPServer(ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+        request_queue_size = _REQUEST_QUEUE_SIZE
+
+        def __init__(self, server_address: Tuple[str, int], handler_cls: Any) -> None:
+            self._req_semaphore = threading.BoundedSemaphore(_MAX_CONCURRENT_REQUESTS)
+            super().__init__(server_address, handler_cls)
+
+        def process_request_thread(self, request: Any, client_address: Any) -> None:
+            try:
+                super().process_request_thread(request, client_address)
+            finally:
+                self._req_semaphore.release()
+
+        def process_request(self, request: Any, client_address: Any) -> None:
+            if not self._req_semaphore.acquire(blocking=False):
+                try:
+                    if hasattr(request, "settimeout"):
+                        request.settimeout(2.0)
+                    body = b'{"error":"server_busy"}'
+                    request.sendall(
+                        b"HTTP/1.1 503 Service Unavailable\r\n"
+                        b"Content-Type: application/json; charset=utf-8\r\n"
+                        + f"Content-Length: {len(body)}\r\n".encode("ascii")
+                        + b"Connection: close\r\n\r\n"
+                        + body
+                    )
+                except OSError:
+                    pass
+                self.shutdown_request(request)
+                return
+            try:
+                super().process_request(request, client_address)
+            except BaseException:
+                self._req_semaphore.release()
+                raise
+
     class _DashboardHandler(BaseHTTPRequestHandler):
+        def setup(self) -> None:
+            if hasattr(self.request, "settimeout"):
+                self.request.settimeout(_REQUEST_SOCKET_TIMEOUT_S)
+            super().setup()
+
+        def _csp_for(self, content_type: str) -> str:
+            if content_type.startswith("text/html"):
+                route = urlsplit(getattr(self, "path", "/") or "/").path or "/"
+                if route in ("/live", "/live.html"):
+                    return _CSP_HTML
+                return _CSP_HTML_STATIC
+            return _CSP_DEFAULT
+
         def _write_response(self, status: int, content_type: str, body: bytes) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             for hk, hv in _SECURITY_HEADERS:
                 self.send_header(hk, hv)
+            self.send_header("Content-Security-Policy", self._csp_for(content_type))
             self.end_headers()
             self.wfile.write(body)
 
@@ -826,7 +930,22 @@ def build_server(
 
         def do_POST(self) -> None:  # noqa: N802
             try:
-                raw_len = self.headers.get("Content-Length", "0")
+                if self.headers.get("Transfer-Encoding"):
+                    self._write_response(
+                        400,
+                        "application/json; charset=utf-8",
+                        json.dumps({"error": "unsupported_transfer_encoding"}).encode("utf-8"),
+                    )
+                    return
+                cl_headers = self.headers.get_all("Content-Length") or []
+                if len(cl_headers) > 1:
+                    self._write_response(
+                        400,
+                        "application/json; charset=utf-8",
+                        json.dumps({"error": "duplicate_content_length"}).encode("utf-8"),
+                    )
+                    return
+                raw_len = cl_headers[0] if cl_headers else "0"
                 try:
                     length = int(raw_len)
                 except ValueError:
@@ -857,6 +976,13 @@ def build_server(
                     piggyback=piggyback,
                     want_openvpn_file=want_openvpn_file,
                 )
+            except TimeoutError:
+                self._write_response(
+                    408,
+                    "application/json; charset=utf-8",
+                    json.dumps({"error": "request_timeout"}).encode("utf-8"),
+                )
+                return
             except Exception as exc:  # pragma: no cover - defensive 500 path
                 status = 500
                 content_type = "application/json; charset=utf-8"
@@ -868,7 +994,7 @@ def build_server(
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
 
-    return ThreadingHTTPServer((host, port), _DashboardHandler)
+    return _HardenedHTTPServer((host, port), _DashboardHandler)
 
 
 def serve_forever(

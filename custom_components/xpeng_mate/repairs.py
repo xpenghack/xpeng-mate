@@ -15,15 +15,22 @@ tests can exercise :func:`evaluate_health_issues` directly.
 from __future__ import annotations
 
 import logging
+import math
+import sys
 import time
 from dataclasses import dataclass
 from typing import Any
 
+_had_ha_mod = "homeassistant" in sys.modules
 try:
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
     from homeassistant.helpers import issue_registry as ir
 except ImportError:  # pragma: no cover - standalone unit tests without HA
+    if not _had_ha_mod:
+        _ha_ns = sys.modules.get("homeassistant")
+        if _ha_ns is not None and getattr(_ha_ns, "__file__", None) is None:
+            sys.modules.pop("homeassistant", None)
     ConfigEntry = Any  # type: ignore[misc,assignment]
     HomeAssistant = Any  # type: ignore[misc,assignment]
     ir = None  # type: ignore[assignment]
@@ -49,6 +56,26 @@ class HealthIssue:
     placeholders: dict[str, str]
 
 
+def _valid_positive_ts(value: object) -> float | None:
+    """Return a finite positive Unix timestamp, rejecting bools and NaN/Inf."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    num = float(value)
+    if not math.isfinite(num) or num <= 0:
+        return None
+    return num
+
+
+def _valid_alarm_level(value: object) -> int:
+    """Parse GB/T 32960 alarm level, rejecting bools, negatives, and NaN/Inf."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    num = float(value)
+    if not math.isfinite(num) or num <= 0:
+        return 0
+    return int(num)
+
+
 def evaluate_health_issues(
     snapshot: Any,
     *,
@@ -60,21 +87,23 @@ def evaluate_health_issues(
         return []
 
     issues: list[HealthIssue] = []
-    now = float(now_ts) if now_ts is not None else time.time()
+    now = _valid_positive_ts(now_ts)
+    if now is None:
+        now = time.time()
 
-    # 1) Stale telemetry detection (only when a timestamp was recorded)
+    # 1) Stale telemetry detection (only when a valid positive timestamp exists)
     timestamps = [
-        float(ts)
+        valid_ts
         for ts in (
             getattr(snapshot, "last_update", None),
             getattr(snapshot, "bms_observed_at", None),
         )
-        if isinstance(ts, (int, float)) and ts > 0
+        if (valid_ts := _valid_positive_ts(ts)) is not None
     ]
     if timestamps:
         freshest = max(timestamps)
         age_hours = (now - freshest) / 3600.0
-        if age_hours > float(stale_hours):
+        if math.isfinite(age_hours) and age_hours > float(stale_hours):
             issues.append(
                 HealthIssue(
                     translation_key=ISSUE_STALE_TELEMETRY,
@@ -86,9 +115,14 @@ def evaluate_health_issues(
     # 2) Active GB/T 32960 alarm detection
     gb_alarm = getattr(snapshot, "gb_alarm", None)
     gb_level = getattr(snapshot, "gb_alarm_level", None)
-    level_int = int(gb_level) if isinstance(gb_level, (int, float)) else 0
+    level_int = _valid_alarm_level(gb_level)
     if gb_alarm is True or level_int > 0:
-        sev = "error" if level_int >= 2 else "warning"
+        if level_int >= 3:
+            sev = "critical"
+        elif level_int == 2:
+            sev = "error"
+        else:
+            sev = "warning"
         issues.append(
             HealthIssue(
                 translation_key=ISSUE_GB32960_ALARM,

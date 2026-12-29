@@ -127,9 +127,25 @@ def render_live_cockpit_html() -> str:
       {lbl:"12V 蓄电池", val:fmt(bms.volt_12v, " V"), hint:"DC-DC 补电 " + fmt(lh.dcdc_cycles, " 次")},
       {lbl:"高压绝缘", val:fmt(bms.insulation_kohm, " kΩ"), hint:"国标告警 " + fmt(lh.gb_alarm_count, " 次")}
     ];
-    el("kpiGrid").innerHTML = items.map(k =>
-      '<div class="kpi"><div class="lbl">' + k.lbl + '</div><div class="val">' + k.val + '</div><div class="hint">' + k.hint + '</div></div>'
-    ).join("");
+    const grid = el("kpiGrid");
+    grid.textContent = "";
+    items.forEach(k => {
+      const card = document.createElement("div");
+      card.className = "kpi";
+      const lbl = document.createElement("div");
+      lbl.className = "lbl";
+      lbl.textContent = String(k.lbl);
+      const val = document.createElement("div");
+      val.className = "val";
+      val.textContent = String(k.val);
+      const hint = document.createElement("div");
+      hint.className = "hint";
+      hint.textContent = String(k.hint);
+      card.appendChild(lbl);
+      card.appendChild(val);
+      card.appendChild(hint);
+      grid.appendChild(card);
+    });
     el("metaLine").textContent = "版本 v" + statusData.version + " · 更新于 " + statusData.generated_at + (v ? (" · 车辆 " + v.vin) : "");
   }
 
@@ -138,7 +154,8 @@ def render_live_cockpit_html() -> str:
     const cv = el("cellCanvas");
     const ctx = cv.getContext("2d");
     ctx.clearRect(0, 0, cv.width, cv.height);
-    if (!latestCells.length){
+    const validCells = latestCells.filter(v => typeof v === "number" && Number.isFinite(v));
+    if (!validCells.length){
       ctx.fillStyle = "#94a3b8";
       ctx.font = "13px sans-serif";
       ctx.fillText("暂无 150 节单体电压快照（运行 import-gb32960 或 demo-db）", 20, 110);
@@ -146,10 +163,11 @@ def render_live_cockpit_html() -> str:
     }
     const padL = 44, padR = 12, padT = 16, padB = 22;
     const pw = cv.width - padL - padR, ph = cv.height - padT - padB;
-    const cMin = Math.min(...latestCells), cMax = Math.max(...latestCells);
+    const cMin = Math.min(...validCells), cMax = Math.max(...validCells);
     const lo = Math.max(0, cMin - 15), hi = Math.max(lo + 30, cMax + 10);
     const bw = Math.max(2, pw / latestCells.length - 0.6);
     latestCells.forEach((mv, i) => {
+      if (typeof mv !== "number" || !Number.isFinite(mv)) return;
       const x = padL + (i * pw) / latestCells.length;
       const bh = Math.max(2, ((mv - lo) / (hi - lo)) * ph);
       ctx.fillStyle = (mv === cMax) ? "#22c55e" : (mv === cMin ? "#f97316" : "#38bdf8");
@@ -205,7 +223,7 @@ def render_live_cockpit_html() -> str:
     const filtered = tripsCache.filter(t => (t.distance || 0) >= minD);
     el("tripCount").textContent = filtered.length + " / " + tripsCache.length + " 趟";
     const tbody = el("tripRows");
-    tbody.innerHTML = "";
+    tbody.textContent = "";
     filtered.forEach(t => {
       const tr = document.createElement("tr");
       if (t.trip_id === selectedTripId) tr.className = "active";

@@ -21,7 +21,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
 from ..credentials import Credentials
@@ -46,8 +46,8 @@ TokenUnwrapper = Callable[[str], str]
 class SessionLifecycle:
     """Minimal session metadata used for cold-start expiry evaluation."""
 
-    access_token: str
-    refresh_token: str
+    access_token: str = field(repr=False)
+    refresh_token: str = field(repr=False)
     issued_at_ms: Optional[float] = None
     expires_at_ms: Optional[float] = None
     refresh_expires_at_ms: Optional[float] = None

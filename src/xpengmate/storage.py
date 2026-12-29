@@ -1178,25 +1178,25 @@ class Database:
 
     def open_charging_session(self, vin: str, started_at: float,
                               start_soc: Optional[float]) -> Optional[int]:
-        existing = self._conn.execute(
-            "SELECT id FROM charging_sessions WHERE vin=? AND closed=0 "
-            "ORDER BY started_at DESC LIMIT 1", (vin,)).fetchone()
-        if existing:
-            return existing["id"]
         now = _now()
         with self.transaction() as c:
+            existing = c.execute(
+                "SELECT id FROM charging_sessions WHERE vin=? AND closed=0 "
+                "ORDER BY started_at DESC LIMIT 1", (vin,)).fetchone()
+            if existing:
+                return existing["id"]
             cur = c.execute(
                 """INSERT OR IGNORE INTO charging_sessions
                    (vin, started_at, start_soc, closed, first_seen_at, last_seen_at)
                    VALUES (?,?,?,0,?,?)""",
                 (vin, started_at, start_soc, now, now),
             )
-            if cur.lastrowid:
+            if cur.rowcount == 1:
                 return cur.lastrowid
-        row = self._conn.execute(
-            "SELECT id FROM charging_sessions WHERE vin=? AND started_at=?",
-            (vin, started_at)).fetchone()
-        return row["id"] if row else None
+            row = c.execute(
+                "SELECT id FROM charging_sessions WHERE vin=? AND started_at=?",
+                (vin, started_at)).fetchone()
+            return row["id"] if row else None
 
     def update_charging_session(self, session_id: int, *,
                                 soc=None, power=None,
@@ -1374,13 +1374,16 @@ class Database:
         to avoid wearing flash with identical rows.
         """
         ts = _now() if observed_at is None else float(observed_at)
-        if not force:
-            prev = self.latest_local_bms(vin)
-            if prev is not None and (ts - float(prev["observed_at"])) < min_interval_s:
-                if _local_bms_within_delta(prev, sample):
-                    return False, True
-
         with self.transaction() as c:
+            if not force:
+                prev = c.execute(
+                    "SELECT * FROM local_bms_samples WHERE vin=? "
+                    "ORDER BY observed_at DESC LIMIT 1",
+                    (vin,),
+                ).fetchone()
+                if prev is not None and 0 <= (ts - float(prev["observed_at"])) < min_interval_s:
+                    if _local_bms_within_delta(prev, sample):
+                        return False, True
             cur = c.execute(
                 """INSERT OR IGNORE INTO local_bms_samples (
                        vin, observed_at, source, odometer_km, soc_hv,

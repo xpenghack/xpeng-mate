@@ -7,12 +7,18 @@ all credentials, VINs, license plates, coordinates and personal identifiers.
 
 from __future__ import annotations
 
+import sys
 from typing import Any, Mapping
 
+_had_ha_mod = "homeassistant" in sys.modules
 try:
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
 except ImportError:  # pragma: no cover - standalone unit tests without HA
+    if not _had_ha_mod:
+        _ha_ns = sys.modules.get("homeassistant")
+        if _ha_ns is not None and getattr(_ha_ns, "__file__", None) is None:
+            sys.modules.pop("homeassistant", None)
     ConfigEntry = Any  # type: ignore[misc,assignment]
     HomeAssistant = Any  # type: ignore[misc,assignment]
 
@@ -25,6 +31,8 @@ TO_REDACT = frozenset(
     {
         "access_token",
         "refresh_token",
+        "ptoken",
+        "device_id",
         "token",
         "password",
         "secret",
@@ -42,7 +50,12 @@ TO_REDACT = frozenset(
         "lng",
         "uid",
         "phone",
+        "mobile",
         "email",
+        "iccid",
+        "imsi",
+        "imei",
+        "address",
         "db_path",
         "data_dir",
     }

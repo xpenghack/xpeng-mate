@@ -50,6 +50,7 @@ EXPECTED_DASHBOARDS = {
     "battery-health",
     "charging-stats",
     "t4g-bms-cells",
+    "12v-power-audit",
 }
 DS_PLACEHOLDER = "xpeng-postgres"
 DASHBOARD_PANEL_TYPES = {"stat", "timeseries", "table"}

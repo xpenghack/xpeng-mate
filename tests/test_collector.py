@@ -1386,7 +1386,9 @@ class TestConnectionBoundaryIsDeclared(unittest.TestCase):
                  "pg_sync.py", "cloud_live.py", "live_sessions.py",
                  "analytics_ext.py", "ha_dashboard.py", "local_ingest.py",
                  "gb32960.py", "demo_data.py", "live_ui.py",
-                 "__main__.py", "track_export.py", "charge_compare.py")
+                 "__main__.py", "track_export.py", "charge_compare.py",
+                 "power_audit.py", "trip_analytics.py", "passive_cloud.py",
+                 "charge_thermal.py")
 
     #: The module that declares ``Database._conn``, and so the only one allowed
     #: to touch it. Everything else goes through the hatch.

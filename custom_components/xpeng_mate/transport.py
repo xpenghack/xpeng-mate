@@ -23,6 +23,7 @@ from typing import Protocol, runtime_checkable
 _LOGGER = logging.getLogger(__name__)
 
 _STATUS_PATH = "/xp-cs-app-boot/app/vehicle/status"
+_TPMS_PRESSURE_INVALID = 701
 
 _DOOR_AJAR_KEYS = (
     "driver_door_ajar_st",
@@ -77,6 +78,27 @@ def _cabin_temp_float(value: object) -> float | None:
         return None
     num = float(value)  # type: ignore[arg-type]
     return num if -60.0 <= num <= 100.0 else None
+
+
+def _hvac_target_temp(value: object) -> float | None:
+    """Parse HVAC target temperature setpoint, rejecting ``-1`` and out-of-range."""
+    if not _is_finite_number(value):
+        return None
+    num = float(value)  # type: ignore[arg-type]
+    return num if 10.0 <= num <= 40.0 else None
+
+
+def _valid_tire_pressure(value: object) -> float | int | None:
+    """Validate tire pressure, rejecting ``701`` sentinel, negatives, bools, and NaN/Inf.
+
+    Preserves ``0`` / ``0.0`` as reported readings distinct from absence.
+    """
+    if not _is_finite_number(value):
+        return None
+    num = float(value)  # type: ignore[arg-type]
+    if num < 0 or num == _TPMS_PRESSURE_INVALID:
+        return None
+    return value  # type: ignore[return-value]
 
 
 def _strict_bool_01(value: object) -> bool | None:
@@ -242,9 +264,9 @@ def _merge_raw_json_into(out: dict[str, object], raw_json_str: object) -> bool:
     gun = chg.get("charge_gun_status")
     if "plugStatus" not in out and isinstance(gun, (int, float)) and not isinstance(gun, bool):
         out["plugStatus"] = 1 if gun > 0 else 0
-    hvac_temp = hvac.get("hvac_temp")
-    if "acTemperature" not in out and isinstance(hvac_temp, (int, float)) and not isinstance(hvac_temp, bool):
-        out["acTemperature"] = float(hvac_temp)
+    hvac_temp = _hvac_target_temp(hvac.get("hvac_temp"))
+    if "acTemperature" not in out and hvac_temp is not None:
+        out["acTemperature"] = hvac_temp
     inter = raw.get("interval") if isinstance(raw.get("interval"), dict) else {}
     drv = inter.get("drive") if isinstance(inter.get("drive"), dict) else {}
     glat = drv.get("latitude")
@@ -345,6 +367,25 @@ def _merge_local_bms(
             out["vehicle_speed_kmh"] = 0.0
         if dcdc_on is not None or pack_v is not None:
             out["dcdc_active"] = False
+        state_obs = _nonneg_float(out.get("observed_at"))
+        state_fresh_charging = (
+            out.get("chargeStatus") == 1
+            and state_obs is not None
+            and stale_timeout_s > 0
+            and (time.time() - state_obs) < stale_timeout_s
+        )
+        if not state_fresh_charging and (
+            t4g_charging is True
+            or "charge_power_kw" in out
+            or "charge_current" in out
+        ):
+            out["charge_power_kw"] = 0.0
+            if "charge_current" in out or pack_i is not None:
+                out["charge_current"] = 0.0
+            if "charge_voltage" in out:
+                out["charge_voltage"] = 0.0
+            if "charge_minutes_remaining" in out:
+                out["charge_minutes_remaining"] = 0
     else:
         if pack_i is not None:
             out["pack_current"] = round(pack_i, 1)
@@ -360,6 +401,15 @@ def _merge_local_bms(
                 out["charge_voltage"] = round(pack_v, 1)
             if pack_i is not None:
                 out["charge_current"] = round(abs(pack_i), 1)
+        elif t4g_charging is False and out.get("chargeStatus") != 1:
+            if "charge_power_kw" in out:
+                out["charge_power_kw"] = 0.0
+            if "charge_current" in out:
+                out["charge_current"] = 0.0
+            if "charge_voltage" in out:
+                out["charge_voltage"] = 0.0
+            if "charge_minutes_remaining" in out:
+                out["charge_minutes_remaining"] = 0
 
     for src_col, dst_key, fn in (
         ("cell_max_mv", "cell_max_mv", _nonneg_int),
@@ -525,6 +575,10 @@ class SqliteBridgeTransport:
 
             out: dict[str, object] = {"source": "sqlite", "sendable": False}
             keys = set(row.keys())
+            if "observed_at" in keys and row["observed_at"] is not None:
+                obs_at = _nonneg_float(row["observed_at"])
+                if obs_at is not None and obs_at > 0:
+                    out["observed_at"] = obs_at
             if "battery_soc" in keys and row["battery_soc"] is not None:
                 out["batteryLevel"] = row["battery_soc"]
             if "available_distance" in keys and row["available_distance"] is not None:
@@ -540,7 +594,9 @@ class SqliteBridgeTransport:
                 out["acStatus"] = row["hvac_on"]
             for tire_key in ("tire_fl", "tire_fr", "tire_rl", "tire_rr"):
                 if tire_key in keys and row[tire_key] is not None:
-                    out[tire_key] = row[tire_key]
+                    valid_tp = _valid_tire_pressure(row[tire_key])
+                    if valid_tp is not None:
+                        out[tire_key] = valid_tp
             if "latitude" in keys and row["latitude"] is not None:
                 out["latitude"] = row["latitude"]
             if "longitude" in keys and row["longitude"] is not None:

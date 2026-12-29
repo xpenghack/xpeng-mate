@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any
 
 from homeassistant.components.climate import (
@@ -104,8 +105,10 @@ class XPengClimate(CoordinatorEntity, ClimateEntity):
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set target temperature (validated within safe HVAC bounds)."""
         raw = kwargs.get(ATTR_TEMPERATURE, DEFAULT_TEMP)
+        if isinstance(raw, bool):
+            raise ValueError(f"Invalid boolean temperature: {raw!r}")
         temp = float(raw)
-        if not (MIN_TEMP <= temp <= MAX_TEMP):
+        if not math.isfinite(temp) or not (MIN_TEMP <= temp <= MAX_TEMP):
             raise ValueError(f"Temperature {temp} out of safe range [{MIN_TEMP}, {MAX_TEMP}]")
         self._target_temp = temp
         if self.hvac_mode != HVACMode.OFF:

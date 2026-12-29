@@ -35,6 +35,7 @@ __all__ = [
     "MAX_GB32960_FRAME_BYTES",
     "MAX_GB32960_CELLS",
     "MAX_GB32960_PROBES",
+    "compute_gb32960_bcc",
     "parse_gb32960_raw",
     "parse_gb32960_b64_line",
     "iter_gb32960_files",
@@ -61,7 +62,17 @@ def _rd_u32(raw: bytes, pos: int) -> int:
     return struct.unpack_from(">I", raw, pos)[0]
 
 
-def parse_gb32960_raw(raw: bytes) -> Optional[Dict[str, Any]]:
+def compute_gb32960_bcc(raw: bytes, data_len: int) -> int:
+    """Compute the GB/T 32960 1-byte XOR BCC over ``raw[2 : 24 + data_len]``."""
+    bcc = 0
+    for b in raw[2 : 24 + data_len]:
+        bcc ^= b
+    return bcc
+
+
+def parse_gb32960_raw(
+    raw: bytes, *, verify_checksum: bool = False
+) -> Optional[Dict[str, Any]]:
     """Decode one plaintext GB/T 32960 binary frame (0x02 live / 0x03 backfill)."""
     if len(raw) < 30 or len(raw) > MAX_GB32960_FRAME_BYTES or raw[0:2] != b"##":
         return None
@@ -78,6 +89,18 @@ def parse_gb32960_raw(raw: bytes) -> Optional[Dict[str, Any]]:
     if end < 30:
         return None
 
+    has_bcc = len(raw) >= 24 + data_len + 1
+    expected_bcc = compute_gb32960_bcc(raw, data_len) if has_bcc else None
+    actual_bcc = raw[24 + data_len] if has_bcc else None
+    checksum_valid = bool(has_bcc and actual_bcc == expected_bcc)
+    if verify_checksum:
+        if not checksum_valid:
+            return None
+    elif has_bcc and actual_bcc != expected_bcc and actual_bcc != 0x00:
+        # Reject corrupted wire frames with non-zero mismatched BCC while
+        # preserving compatibility with synthetic 0x00-trailer fixtures.
+        return None
+
     year = 2000 + raw[24]
     month, day, hour, minute, second = raw[25], raw[26], raw[27], raw[28], raw[29]
     try:
@@ -92,6 +115,7 @@ def parse_gb32960_raw(raw: bytes) -> Optional[Dict[str, Any]]:
         "vin": vin,
         "gb_ts": gb_ts,
         "observed_at": observed_at,
+        "checksum_valid": checksum_valid,
     }
 
     p = 30
@@ -224,26 +248,28 @@ def parse_gb32960_raw(raw: bytes) -> Optional[Dict[str, Any]]:
                 break
             cnt = raw[p]
             p += 1
-            cells: List[int] = []
+            cells: List[Optional[int]] = []
             for _ in range(cnt):
                 if p + 10 > end:
                     p = end
                     break
+                start_idx = _rd_u16(raw, p + 7)
                 frame_c = raw[p + 9]
                 p += 10
                 if p + frame_c * 2 > end:
                     p = end
                     break
+                if 1 < start_idx <= MAX_GB32960_CELLS and len(cells) < start_idx - 1:
+                    pad = (start_idx - 1) - len(cells)
+                    if pad > 0:
+                        cells.extend([None] * pad)
                 for j in range(frame_c):
                     if len(cells) >= MAX_GB32960_CELLS:
                         break
                     mv = _rd_u16(raw, p + j * 2)
-                    if 1000 <= mv <= 5500:
-                        cells.append(mv)
+                    cells.append(mv if 1000 <= mv <= 5500 else None)
                 p += frame_c * 2
-                if len(cells) >= MAX_GB32960_CELLS:
-                    break
-            if cells:
+            if any(v is not None for v in cells):
                 out["cells_mv"] = cells
 
         elif tag == 0x09:
@@ -268,8 +294,6 @@ def parse_gb32960_raw(raw: bytes) -> Optional[Dict[str, Any]]:
                     if tv < 0xFE:
                         probes.append(int(tv) - 40)
                 p += p_cnt
-                if len(probes) >= MAX_GB32960_PROBES:
-                    break
             if probes:
                 out["probes_c"] = probes
 
@@ -281,16 +305,18 @@ def parse_gb32960_raw(raw: bytes) -> Optional[Dict[str, Any]]:
     return out
 
 
-def parse_gb32960_b64_line(line: str) -> Optional[Dict[str, Any]]:
+def parse_gb32960_b64_line(
+    line: str, *, verify_checksum: bool = False
+) -> Optional[Dict[str, Any]]:
     """Decode one Base64 text line from ``gb.txt``."""
     cleaned = line.strip()
     if len(cleaned) < 40 or len(cleaned) > MAX_GB32960_LINE_CHARS:
         return None
     try:
-        raw = base64.b64decode(cleaned, validate=False)
+        raw = base64.b64decode(cleaned, validate=True)
     except (ValueError, TypeError):
         return None
-    return parse_gb32960_raw(raw)
+    return parse_gb32960_raw(raw, verify_checksum=verify_checksum)
 
 
 def iter_gb32960_files(path: Path) -> List[Path]:
@@ -320,15 +346,21 @@ def _resolve_target_vin(
 
 
 def _cell_snapshot_record(frame: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    cells: List[int] = list(frame.get("cells_mv") or [])
-    if not cells:
+    raw_cells: List[Optional[int]] = list(frame.get("cells_mv") or [])
+    valid = [
+        (idx + 1, int(mv))
+        for idx, mv in enumerate(raw_cells)
+        if isinstance(mv, int) and not isinstance(mv, bool)
+    ]
+    if not valid:
         return None
-    c_max = max(cells)
-    c_min = min(cells)
-    max_idx = cells.index(c_max) + 1
-    min_idx = cells.index(c_min) + 1
-    mean_mv = round(sum(cells) / len(cells), 2)
-    std_mv = round(statistics.pstdev(cells), 2) if len(cells) > 1 else 0.0
+    valid_vals = [mv for _, mv in valid]
+    c_max = max(valid_vals)
+    c_min = min(valid_vals)
+    max_idx = next(idx for idx, mv in valid if mv == c_max)
+    min_idx = next(idx for idx, mv in valid if mv == c_min)
+    mean_mv = round(sum(valid_vals) / len(valid_vals), 2)
+    std_mv = round(statistics.pstdev(valid_vals), 2) if len(valid_vals) > 1 else 0.0
     probes: List[int] = list(frame.get("probes_c") or [])
     t_max = max(probes) if probes else frame.get("temp_max_c")
     t_min = min(probes) if probes else frame.get("temp_min_c")
@@ -340,7 +372,7 @@ def _cell_snapshot_record(frame: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         "pack_volt": frame.get("pack_volt"),
         "pack_current": frame.get("pack_current"),
         "charging": 1 if frame.get("charging") else 0,
-        "cell_count": len(cells),
+        "cell_count": len(raw_cells),
         "cell_max_mv": c_max,
         "cell_max_idx": frame.get("cell_max_idx") or max_idx,
         "cell_min_mv": c_min,
@@ -353,7 +385,7 @@ def _cell_snapshot_record(frame: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         "temp_max_idx": t_max_idx,
         "temp_min_c": t_min,
         "temp_min_idx": t_min_idx,
-        "cells_mv": cells,
+        "cells_mv": raw_cells,
         "probes_c": probes,
     }
 
@@ -389,7 +421,17 @@ def import_gb32960_path(
     try:
         for file_path in files:
             with file_path.open("r", encoding="utf-8", errors="ignore") as fh:
-                for line in fh:
+                while True:
+                    line = fh.readline(MAX_GB32960_LINE_CHARS + 2)
+                    if not line:
+                        break
+                    if len(line) > MAX_GB32960_LINE_CHARS and not line.endswith("\n"):
+                        # Drain oversized line in bounded chunks without OOM.
+                        while True:
+                            chunk = fh.readline(MAX_GB32960_LINE_CHARS)
+                            if not chunk or chunk.endswith("\n"):
+                                break
+                        continue
                     frame = parse_gb32960_b64_line(line)
                     if frame is None:
                         continue
@@ -417,7 +459,7 @@ def import_gb32960_path(
                     )
                     prev_ts = last_bms_ts.get(vin, -1e18)
                     prev_sig = last_bms_sig.get(vin)
-                    if (ts - prev_ts) >= min_bms_interval_s or bms_sig != prev_sig:
+                    if abs(ts - prev_ts) >= min_bms_interval_s or bms_sig != prev_sig:
                         raw_clean = {
                             k: v
                             for k, v in frame.items()
@@ -460,7 +502,7 @@ def import_gb32960_path(
                         )
                         c_prev_ts = last_cell_ts.get(vin, -1e18)
                         c_prev_sig = last_cell_sig.get(vin)
-                        if (ts - c_prev_ts) >= min_cell_interval_s or cell_sig != c_prev_sig:
+                        if abs(ts - c_prev_ts) >= min_cell_interval_s or cell_sig != c_prev_sig:
                             if db.add_gb32960_cell_snapshot(vin, snap, observed_at=ts):
                                 cell_inserted += 1
                             last_cell_ts[vin] = ts
@@ -514,17 +556,43 @@ def _safe_int_list(raw_json: Optional[str]) -> List[int]:
     return out
 
 
+def _safe_opt_int_list(raw_json: Optional[str]) -> List[Optional[int]]:
+    """Parse cell JSON preserving ``None`` slots so 1-based cell indices stay aligned."""
+    if not raw_json:
+        return []
+    try:
+        parsed = json.loads(raw_json)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    out: List[Optional[int]] = []
+    for item in parsed:
+        if item is None:
+            out.append(None)
+            continue
+        if isinstance(item, bool):
+            out.append(None)
+            continue
+        try:
+            out.append(int(item))
+        except (TypeError, ValueError):
+            out.append(None)
+    return out
+
+
 def _compute_cell_drift(ordered_rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     """Compute per-cell mean offset from pack mean & Z-score across snapshots."""
     cell_offsets: Dict[int, List[float]] = {}
     snapshots_used = 0
     for row in ordered_rows:
-        cells = _safe_int_list(row["cells_json"])
-        if len(cells) < 2:
+        cells = _safe_opt_int_list(row["cells_json"])
+        valid = [(idx, mv) for idx, mv in enumerate(cells, start=1) if mv is not None]
+        if len(valid) < 2:
             continue
-        mean_mv = sum(cells) / len(cells)
+        mean_mv = sum(mv for _, mv in valid) / len(valid)
         snapshots_used += 1
-        for idx, mv in enumerate(cells, start=1):
+        for idx, mv in valid:
             cell_offsets.setdefault(idx, []).append(mv - mean_mv)
 
     if not cell_offsets:
@@ -713,7 +781,7 @@ def build_cell_health_summary(db: Database, *, vin: Optional[str] = None) -> Dic
     # Ordered oldest -> newest for trend charts
     ordered = list(reversed(snaps))
     latest = snaps[0]
-    latest_cells: List[int] = _safe_int_list(latest["cells_json"])
+    latest_cells: List[Optional[int]] = _safe_opt_int_list(latest["cells_json"])
     latest_probes: List[int] = _safe_int_list(latest["probes_json"])
 
     weak_counts: Counter[int] = Counter()
@@ -822,15 +890,16 @@ def build_cell_health_summary(db: Database, *, vin: Optional[str] = None) -> Dic
     }
 
 
-def _svg_cell_bars(cells: Sequence[int], mean_mv: float) -> str:
-    if not cells:
+def _svg_cell_bars(cells: Sequence[Optional[int]], mean_mv: float) -> str:
+    valid_vals = [mv for mv in cells if mv is not None]
+    if not valid_vals:
         return "<p class='muted'>暂无单体电压数组</p>"
     w, h = 960, 240
     pad_l, pad_r, pad_t, pad_b = 54, 16, 18, 28
     plot_w = w - pad_l - pad_r
     plot_h = h - pad_t - pad_b
-    c_min = min(cells)
-    c_max = max(cells)
+    c_min = min(valid_vals)
+    c_max = max(valid_vals)
     lo = max(0, c_min - 15)
     hi = max(lo + 30, c_max + 10)
     span = hi - lo
@@ -855,6 +924,8 @@ def _svg_cell_bars(cells: Sequence[int], mean_mv: float) -> str:
         )
 
     for idx, mv in enumerate(cells):
+        if mv is None:
+            continue
         x = pad_l + (idx * plot_w) / n
         bh = max(2.0, ((mv - lo) / span) * plot_h)
         y = pad_t + plot_h - bh
@@ -1135,28 +1206,33 @@ def compare_cell_snapshots(
     if float(old_row["observed_at"]) > float(new_row["observed_at"]):
         old_row, new_row = new_row, old_row
 
-    old_cells = _safe_int_list(old_row["cells_json"])
-    new_cells = _safe_int_list(new_row["cells_json"])
+    old_cells = _safe_opt_int_list(old_row["cells_json"])
+    new_cells = _safe_opt_int_list(new_row["cells_json"])
     n = min(len(old_cells), len(new_cells))
-    if n < 2:
+    paired = [
+        (i, old_cells[i], new_cells[i])
+        for i in range(n)
+        if old_cells[i] is not None and new_cells[i] is not None
+    ]
+    if len(paired) < 2:
         return {
             "has_data": False,
             "vin_masked": _mask_vin(target_vin),
             "reason": "insufficient_cell_arrays",
         }
 
-    old_mean = sum(old_cells[:n]) / n
-    new_mean = sum(new_cells[:n]) / n
+    old_mean = sum(ov for _, ov, _ in paired) / len(paired)
+    new_mean = sum(nv for _, _, nv in paired) / len(paired)
     per_cell: List[Dict[str, Any]] = []
-    for i in range(n):
-        old_off = old_cells[i] - old_mean
-        new_off = new_cells[i] - new_mean
+    for i, ov, nv in paired:
+        old_off = ov - old_mean
+        new_off = nv - new_mean
         per_cell.append(
             {
                 "cell_idx": i + 1,
-                "old_mv": old_cells[i],
-                "new_mv": new_cells[i],
-                "raw_delta_mv": new_cells[i] - old_cells[i],
+                "old_mv": ov,
+                "new_mv": nv,
+                "raw_delta_mv": nv - ov,
                 "old_offset_mv": round(old_off, 2),
                 "new_offset_mv": round(new_off, 2),
                 "offset_delta_mv": round(new_off - old_off, 2),

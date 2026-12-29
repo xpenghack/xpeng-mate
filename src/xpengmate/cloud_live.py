@@ -30,14 +30,16 @@ import http.client
 import json
 import logging
 import os
+import re
 import signal
 import socket
 import ssl
 import struct
+import tempfile
 import time
 import urllib.parse
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -74,6 +76,7 @@ PATH_CREATE_MQTT = "/biz/v5/mqtt/createMqttAccount/app"
 _EXPIRED_RETRY_CODES = frozenset({12010101, 12010103})
 _MQTT_CLIENT_SUFFIX = ":2.0:V5.19.0:com.xpengmobile"
 _TPMS_INVALID_SENTINEL = 701
+MAX_MQTT_PACKET_BYTES = 1_048_576
 
 
 def load_env_file(path: Path) -> Dict[str, str]:
@@ -81,7 +84,8 @@ def load_env_file(path: Path) -> Dict[str, str]:
     if not path.is_file():
         raise ConfigurationError(f"env file not found: {path}")
     out: Dict[str, str] = {}
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
+    for raw_line in path.read_text(encoding="utf-8").split("\n"):
+        raw_line = raw_line.rstrip("\r")
         line = raw_line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -89,17 +93,57 @@ def load_env_file(path: Path) -> Dict[str, str]:
         key = key.strip()
         val = val.strip()
         if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            quote = val[0]
             val = val[1:-1]
+            if quote == '"':
+                val = (
+                    val.replace('\\"', '"')
+                    .replace("\\$", "$")
+                    .replace("\\`", "`")
+                    .replace("\\\\", "\\")
+                )
         out[key] = val
     return out
 
 
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_FORBIDDEN_ENV_VAL_CHARS = frozenset("\r\n\x00\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+
+
+def _format_env_assignment(key: str, val: str) -> str:
+    if not key or not _ENV_KEY_RE.fullmatch(key):
+        raise ValueError(f"invalid env key: {key!r}")
+    if any(ch in _FORBIDDEN_ENV_VAL_CHARS for ch in val):
+        raise ValueError(f"env value for {key!r} must not contain line separators or NUL bytes")
+    if "'" in val:
+        escaped = (
+            val.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("$", "\\$")
+            .replace("`", "\\`")
+        )
+        return f'{key}="{escaped}"'
+    return f"{key}='{val}'"
+
+
 def atomic_update_env(path: Path, updates: Mapping[str, str]) -> None:
     """Atomically update keys in a ``0600`` ``.env`` file preserving layout."""
+    validated: Dict[str, str] = {}
+    for key, val in updates.items():
+        if not isinstance(key, str) or not isinstance(val, str):
+            raise ValueError("env keys and values must be strings")
+        # Validate eagerly before touching disk.
+        _format_env_assignment(key, val)
+        validated[key] = val
+
     existing_lines = (
-        path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+        [ln.rstrip("\r") for ln in path.read_text(encoding="utf-8").split("\n")]
+        if path.is_file()
+        else []
     )
-    remaining = dict(updates)
+    if existing_lines and existing_lines[-1] == "":
+        existing_lines.pop()
+    remaining = dict(validated)
     new_lines: List[str] = []
     for line in existing_lines:
         stripped = line.strip()
@@ -107,22 +151,30 @@ def atomic_update_env(path: Path, updates: Mapping[str, str]) -> None:
             key = stripped.split("=", 1)[0].strip()
             if key in remaining:
                 val = remaining.pop(key)
-                new_lines.append(f"{key}='{val}'")
+                new_lines.append(_format_env_assignment(key, val))
                 continue
         new_lines.append(line)
     for key, val in remaining.items():
-        new_lines.append(f"{key}='{val}'")
+        new_lines.append(_format_env_assignment(key, val))
 
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    parent = path.parent
+    if str(parent) not in ("", "."):
+        parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(parent),
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
     try:
+        os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write("\n".join(new_lines) + "\n")
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    except Exception:
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
         try:
-            tmp.unlink(missing_ok=True)
+            os.unlink(tmp_name)
         except OSError:
             pass
         raise
@@ -144,8 +196,8 @@ def _build_ssl_context(ca_bundle: Optional[Path]) -> ssl.SSLContext:
 class MqttAccount:
     client_id: str
     username: str
-    password: str
-    server_ssl: str
+    password: str = field(repr=False)
+    server_ssl: str = ""
     expire_time: Optional[int] = None
 
     @property
@@ -420,16 +472,24 @@ def _mqtt_recv_exact(sock: ssl.SSLSocket, n: int) -> bytes:
     return bytes(buf)
 
 
-def _mqtt_recv_packet(sock: ssl.SSLSocket) -> Tuple[int, int, bytes]:
+def _mqtt_recv_packet(
+    sock: ssl.SSLSocket, *, max_bytes: int = MAX_MQTT_PACKET_BYTES
+) -> Tuple[int, int, bytes]:
     header = _mqtt_recv_exact(sock, 1)
     mult = 1
     rem = 0
-    while True:
+    for byte_idx in range(4):
         b = _mqtt_recv_exact(sock, 1)[0]
         rem += (b & 0x7F) * mult
-        mult *= 128
         if not (b & 0x80):
             break
+        if byte_idx == 3:
+            raise ProtocolError("malformed MQTT remaining length (>4 bytes)")
+        mult *= 128
+    if rem > max_bytes:
+        raise ProtocolError(
+            f"MQTT packet remaining length {rem} exceeds cap {max_bytes}"
+        )
     payload = _mqtt_recv_exact(sock, rem) if rem else b""
     return (header[0] >> 4), (header[0] & 0x0F), payload
 
@@ -447,7 +507,14 @@ def query_live_status_mqtt(
     """Send read-only ``service_type=19 / cmd_type=2`` over TLS MQTT and return ``msg_content``."""
     ctx = _build_ssl_context(ca_bundle)
     raw_sock = socket.create_connection((account.host, port), timeout=timeout)
-    sock = ctx.wrap_socket(raw_sock, server_hostname=account.host)
+    try:
+        sock = ctx.wrap_socket(raw_sock, server_hostname=account.host)
+    except BaseException:
+        try:
+            raw_sock.close()
+        except OSError:
+            pass
+        raise
     sock.settimeout(timeout)
     try:
         full_client_id = f"{account.client_id}{_MQTT_CLIENT_SUFFIX}"

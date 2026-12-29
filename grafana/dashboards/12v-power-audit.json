@@ -1,0 +1,496 @@
+{
+  "uid": "xpeng-power",
+  "title": "XPeng 12V 供电与低功耗轮询审计",
+  "tags": ["xpeng", "12v", "power", "t4g", "audit"],
+  "timezone": "browser",
+  "editable": true,
+  "schemaVersion": 39,
+  "version": 2,
+  "refresh": "5m",
+  "time": { "from": "now-7d", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "vin",
+        "label": "车辆 VIN",
+        "type": "query",
+        "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+        "query": "SELECT DISTINCT vin AS __value, vin AS __text FROM vehicles ORDER BY vin",
+        "refresh": 1,
+        "includeAll": false,
+        "multi": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "最新 12V 小电瓶电压 (V)",
+      "description": "最近一条 local_bms_samples 的 12V 电压读数。阈值：>=12.2V 正常，11.8–12.2V 偏低告警，<11.8V 亏电危险。",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "volt",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "orange", "value": 11.8 },
+              { "color": "green", "value": 12.2 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT volt_12v FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND volt_12v IS NOT NULL ORDER BY observed_at DESC LIMIT 1"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "近 24h 最低 12V 电压 (V)",
+      "description": "截至当前时间窗末尾前 24 小时内的 12V 最低谷值，用于捕获夜间驻车压降与潜在馈电风险。",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "volt",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "orange", "value": 11.8 },
+              { "color": "green", "value": 12.2 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT MIN(volt_12v) AS min_volt_12v_24h FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND volt_12v IS NOT NULL AND observed_at >= ${__to} / 1000.0 - 86400 AND observed_at <= ${__to} / 1000.0"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "近 24h 主动云端轮询数 (次)",
+      "description": "近 24h 来自 poll_log 的主动云端调用次数（已排除 local_ingest:% 本地被动推送、mqtt:passive:% 零唤醒监听与 gb32960_import 离线导入）。>=48 次/日（2 次/h）告警，>=96 次/日（15 分钟级高频唤醒风暴）红警。",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 48 },
+              { "color": "red", "value": 96 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT COUNT(*) AS cloud_polls_24h FROM poll_log WHERE vin = ${vin:sqlstring} AND endpoint NOT LIKE 'local_ingest:%' AND endpoint NOT LIKE 'mqtt:passive:%' AND endpoint <> 'gb32960_import' AND observed_at >= ${__to} / 1000.0 - 86400 AND observed_at <= ${__to} / 1000.0"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "近 24h 车端 BMS 采样数 (次)",
+      "description": "近 24h 写入 local_bms_samples 的本地低功耗遥测样本数，用于确认 T4G / 本地节点采集在线。",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT COUNT(*) AS bms_samples_24h FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND observed_at >= ${__to} / 1000.0 - 86400 AND observed_at <= ${__to} / 1000.0"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "12V 蓄电池电压 (V) 与电量 SOC (%) 趋势",
+      "description": "左轴显示 12V 电压并标注 12.2V（预警线）与 11.8V（亏电红线）；右轴显示 12V SOC (%)。",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 9, "w": 24, "x": 0, "y": 4 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "volt",
+          "decimals": 2,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "spanNulls": false,
+            "thresholdsStyle": { "mode": "line" }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "orange", "value": 11.8 },
+              { "color": "green", "value": 12.2 }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "volt_12v" },
+            "properties": [
+              { "id": "displayName", "value": "12V 电压 (V)" },
+              { "id": "custom.axisPlacement", "value": "left" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "soc_12v" },
+            "properties": [
+              { "id": "displayName", "value": "12V SOC (%)" },
+              { "id": "unit", "value": "percent" },
+              { "id": "decimals", "value": 0 },
+              { "id": "custom.axisPlacement", "value": "right" },
+              { "id": "custom.thresholdsStyle", "value": { "mode": "off" } }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_timestamp(observed_at) AS time, volt_12v, soc_12v FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND (volt_12v IS NOT NULL OR soc_12v IS NOT NULL) AND observed_at >= ${__from} / 1000.0 AND observed_at <= ${__to} / 1000.0 ORDER BY observed_at"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "主动云端每小时轮询频次 (poll_log/h · 唤醒风暴监控)",
+      "description": "按整点小时统计 poll_log 主动云端请求（排除 local_ingest:%、mqtt:passive:% 与 gb32960_import），并单独标注 mqtt:service_type=19 主动唤醒次数。>=4 次/h（15 分钟级轮询）即触发红线告警。",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 13 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 65,
+            "lineWidth": 1,
+            "thresholdsStyle": { "mode": "line" }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 2 },
+              { "color": "red", "value": 4 }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "cloud_polls_per_hr" },
+            "properties": [
+              { "id": "displayName", "value": "主动云端轮询 / 小时" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "mqtt19_polls_per_hr" },
+            "properties": [
+              { "id": "displayName", "value": "MQTT st=19 主动唤醒 / 小时" },
+              { "id": "custom.thresholdsStyle", "value": { "mode": "off" } }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_timestamp(bucket_ts) AS time, COUNT(*) AS cloud_polls_per_hr, SUM(is_mqtt19) AS mqtt19_polls_per_hr FROM (SELECT floor(observed_at / 3600.0) * 3600.0 AS bucket_ts, CASE WHEN endpoint = 'mqtt:service_type=19' THEN 1 ELSE 0 END AS is_mqtt19 FROM poll_log WHERE vin = ${vin:sqlstring} AND endpoint NOT LIKE 'local_ingest:%' AND endpoint NOT LIKE 'mqtt:passive:%' AND endpoint <> 'gb32960_import' AND observed_at >= ${__from} / 1000.0 AND observed_at <= ${__to} / 1000.0) AS sub GROUP BY bucket_ts ORDER BY bucket_ts"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "每日驻车高压功率与 DC-DC 补电活跃度 (UTC+8 自然日)",
+      "description": "按 UTC+8 自然日（与面板 10 对齐）仅统计驻车正向小电流放电区间（0 < pack_current < 5.0A，排除负向交流/直流充电与高功率行车）的日均高压功率；DC-DC 活跃样本在 volt_12v 存在时按 >=13.5V 判定，在 T4G gb32960 缺省 volt_12v IS NULL 时自动回退至 0.05 <= pack_current < 5.0A。",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 13 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "decimals": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10
+          }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "avg_parked_hv_power_w" },
+            "properties": [
+              { "id": "displayName", "value": "日均驻车高压功率 (W)" },
+              { "id": "unit", "value": "watt" },
+              { "id": "decimals", "value": 1 },
+              { "id": "custom.axisPlacement", "value": "left" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "dcdc_active_samples" },
+            "properties": [
+              { "id": "displayName", "value": "DC-DC 活跃样本数 (>=13.5V 或 HV 回退)" },
+              { "id": "unit", "value": "none" },
+              { "id": "decimals", "value": 0 },
+              { "id": "custom.drawStyle", "value": "bars" },
+              { "id": "custom.fillOpacity", "value": 40 },
+              { "id": "custom.axisPlacement", "value": "right" }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_timestamp(day_ts) AS time, AVG(CASE WHEN pack_volt IS NOT NULL AND pack_current > 0 AND pack_current < 5.0 THEN pack_volt * pack_current ELSE NULL END) AS avg_parked_hv_power_w, CASE WHEN COUNT(volt_12v) > 0 OR COUNT(pack_current) > 0 THEN SUM(CASE WHEN volt_12v >= 13.5 OR (volt_12v IS NULL AND pack_current >= 0.05 AND pack_current < 5.0) THEN 1 ELSE 0 END) ELSE NULL END AS dcdc_active_samples FROM (SELECT floor((observed_at + 28800.0) / 86400.0) * 86400.0 - 28800.0 AS day_ts, pack_volt, pack_current, volt_12v FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND observed_at >= ${__from} / 1000.0 AND observed_at <= ${__to} / 1000.0) AS sub GROUP BY day_ts ORDER BY day_ts"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "高压包瞬时电流 (A) 与功率 (kW) 趋势",
+      "description": "直接展示 local_bms_samples 的高压包电流与实时功率（pack_volt * pack_current / 1000），配合 12V 曲线排查 DC-DC 补电与暗电流尖峰。",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 21 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "amp",
+          "decimals": 2,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 8
+          }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "pack_current" },
+            "properties": [
+              { "id": "displayName", "value": "高压包电流 (A)" },
+              { "id": "custom.axisPlacement", "value": "left" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "pack_power_kw" },
+            "properties": [
+              { "id": "displayName", "value": "高压包功率 (kW)" },
+              { "id": "unit", "value": "kwatt" },
+              { "id": "decimals", "value": 2 },
+              { "id": "custom.axisPlacement", "value": "right" }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_timestamp(observed_at) AS time, pack_current, pack_volt * pack_current / 1000.0 AS pack_power_kw FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND pack_current IS NOT NULL AND observed_at >= ${__from} / 1000.0 AND observed_at <= ${__to} / 1000.0 ORDER BY observed_at"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "高压绝缘阻值 (kΩ) 与 T4G 节点健康趋势",
+      "description": "左轴跟踪高压绝缘阻值 insulation_kohm（<500 kΩ 红警）；右轴跟踪活跃故障码数、eMMC 寿命与 TMCU 存储寿命指标。",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 21 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 8
+          }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "insulation_kohm" },
+            "properties": [
+              { "id": "displayName", "value": "绝缘阻值 (kΩ)" },
+              { "id": "custom.axisPlacement", "value": "left" },
+              { "id": "custom.thresholdsStyle", "value": { "mode": "line" } },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    { "color": "red", "value": null },
+                    { "color": "orange", "value": 500 },
+                    { "color": "green", "value": 1000 }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "dtc_active_count" },
+            "properties": [
+              { "id": "displayName", "value": "活跃故障码 (DTC)" },
+              { "id": "custom.axisPlacement", "value": "right" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "emmc_life" },
+            "properties": [
+              { "id": "displayName", "value": "eMMC 寿命指标" },
+              { "id": "custom.axisPlacement", "value": "right" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "tmcu_storage_life" },
+            "properties": [
+              { "id": "displayName", "value": "TMCU 存储寿命" },
+              { "id": "custom.axisPlacement", "value": "right" }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_timestamp(observed_at) AS time, insulation_kohm, dtc_active_count, emmc_life, tmcu_storage_life FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND (insulation_kohm IS NOT NULL OR dtc_active_count IS NOT NULL OR emmc_life IS NOT NULL OR tmcu_storage_life IS NOT NULL) AND observed_at >= ${__from} / 1000.0 AND observed_at <= ${__to} / 1000.0 ORDER BY observed_at"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "table",
+      "title": "每日 12V 供电与 DC-DC 审计汇总 (UTC+8 自然日)",
+      "description": "按 UTC+8 自然日（原生 timestamptz，与面板 7 边界严格一致）汇总 12V 极值、低电压命中（<12.2V）、12V/HV 回退 DC-DC 活跃次数（>=13.5V 或 volt_12v IS NULL 且 0.05<=pack_current<5.0A）、日均驻车高压电流与绝缘下限；当 volt_12v 全为空时 12V 指标保持 NULL 而非误报 0。",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 29 },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "day" },
+            "properties": [
+              { "id": "displayName", "value": "自然日 (UTC+8)" },
+              { "id": "unit", "value": "time:YYYY-MM-DD" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "avg_parked_hv_a" },
+            "properties": [
+              { "id": "displayName", "value": "日均驻车电流 (A)" },
+              { "id": "unit", "value": "amp" },
+              { "id": "decimals", "value": 2 }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_timestamp(day_ts) AS day, COUNT(*) AS bms_samples, CASE WHEN COUNT(volt_12v) > 0 THEN MIN(volt_12v) ELSE NULL END AS min_12v, CASE WHEN COUNT(volt_12v) > 0 THEN AVG(volt_12v) ELSE NULL END AS avg_12v, CASE WHEN COUNT(volt_12v) > 0 THEN MAX(volt_12v) ELSE NULL END AS max_12v, CASE WHEN COUNT(soc_12v) > 0 THEN MIN(soc_12v) ELSE NULL END AS min_soc_12v, CASE WHEN COUNT(volt_12v) > 0 THEN SUM(CASE WHEN volt_12v < 12.2 THEN 1 ELSE 0 END) ELSE NULL END AS low_12v_hits, CASE WHEN COUNT(volt_12v) > 0 THEN SUM(CASE WHEN volt_12v >= 13.5 THEN 1 ELSE 0 END) ELSE NULL END AS dcdc_12v_hits, CASE WHEN COUNT(pack_current) > 0 THEN SUM(CASE WHEN pack_current >= 0.05 AND pack_current < 5.0 THEN 1 ELSE 0 END) ELSE NULL END AS parked_hv_active_hits, CASE WHEN COUNT(volt_12v) > 0 OR COUNT(pack_current) > 0 THEN SUM(CASE WHEN volt_12v >= 13.5 OR (volt_12v IS NULL AND pack_current >= 0.05 AND pack_current < 5.0) THEN 1 ELSE 0 END) ELSE NULL END AS dcdc_effective_hits, AVG(CASE WHEN pack_current > 0 AND pack_current < 5.0 THEN pack_current ELSE NULL END) AS avg_parked_hv_a, MIN(insulation_kohm) AS min_insulation_kohm FROM (SELECT floor((observed_at + 28800.0) / 86400.0) * 86400.0 - 28800.0 AS day_ts, volt_12v, soc_12v, pack_current, insulation_kohm FROM local_bms_samples WHERE vin = ${vin:sqlstring} AND observed_at >= ${__from} / 1000.0 AND observed_at <= ${__to} / 1000.0) AS sub GROUP BY day_ts ORDER BY day_ts DESC"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "主动云端轮询峰值小时 Top 24 (poll_log 端点分项)",
+      "description": "按单小时主动云端请求次数倒序排列（原生 timestamptz，与面板 6 时区一致），清晰区分 mqtt:service_type=19 主动唤醒、其他云端 HTTP 轮询以及同期本地 local_ingest:% / mqtt:passive:% 零唤醒推送。",
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "xpeng-postgres" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 29 },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "poll_hour" },
+            "properties": [
+              { "id": "displayName", "value": "小时窗口" },
+              { "id": "unit", "value": "time:YYYY-MM-DD HH:mm" }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_timestamp(bucket_ts) AS poll_hour, SUM(is_active_cloud) AS active_cloud_polls, SUM(is_mqtt19) AS mqtt19_polls, SUM(is_cloud_http) AS cloud_http_polls, SUM(is_local_ingest) AS local_ingest_pushes, SUM(is_passive_mqtt) AS passive_mqtt_events FROM (SELECT floor(observed_at / 3600.0) * 3600.0 AS bucket_ts, CASE WHEN endpoint NOT LIKE 'local_ingest:%' AND endpoint NOT LIKE 'mqtt:passive:%' AND endpoint <> 'gb32960_import' THEN 1 ELSE 0 END AS is_active_cloud, CASE WHEN endpoint = 'mqtt:service_type=19' THEN 1 ELSE 0 END AS is_mqtt19, CASE WHEN endpoint NOT LIKE 'local_ingest:%' AND endpoint NOT LIKE 'mqtt:passive:%' AND endpoint <> 'gb32960_import' AND endpoint <> 'mqtt:service_type=19' THEN 1 ELSE 0 END AS is_cloud_http, CASE WHEN endpoint LIKE 'local_ingest:%' THEN 1 ELSE 0 END AS is_local_ingest, CASE WHEN endpoint LIKE 'mqtt:passive:%' THEN 1 ELSE 0 END AS is_passive_mqtt FROM poll_log WHERE vin = ${vin:sqlstring} AND observed_at >= ${__from} / 1000.0 AND observed_at <= ${__to} / 1000.0) AS sub GROUP BY bucket_ts HAVING SUM(is_active_cloud) > 0 ORDER BY active_cloud_polls DESC, bucket_ts DESC LIMIT 24"
+        }
+      ]
+    }
+  ]
+}

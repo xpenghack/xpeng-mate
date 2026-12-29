@@ -85,6 +85,7 @@ def _build_ha_stubs() -> dict[str, types.ModuleType]:
         DOOR = "door"
         WINDOW = "window"
         SAFETY = "safety"
+        RUNNING = "running"
 
     class _SourceType(StrEnum):
         GPS = "gps"
@@ -559,7 +560,7 @@ class TestRichHAEntities(unittest.TestCase):
 
         sentry = self.bs_mod.XPengSentryMode(coord, entry)
         self.assertEqual(sentry._attr_translation_key, "sentry_mode")
-        self.assertEqual(sentry._attr_device_class, self.BinarySensorDeviceClass.SAFETY)
+        self.assertEqual(sentry._attr_device_class, self.BinarySensorDeviceClass.RUNNING)
         self.assertEqual(sentry._attr_icon, "mdi:shield-car")
         self.assertIs(sentry.is_on, True)
 

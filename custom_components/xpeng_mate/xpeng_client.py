@@ -32,11 +32,13 @@ from .transport import (
     _bool_any,
     _cabin_temp,
     _cabin_temp_float,
+    _hvac_target_temp,
     _nonneg_float,
     _nonneg_int,
     _signed_float,
     _signed_int,
     _strict_bool_01,
+    _valid_tire_pressure,
     extract_raw_telemetry,
 )
 
@@ -303,10 +305,17 @@ class XPengClient:
                 path,
                 json_data={"uid": self._tokens.uid},
             )
-            prev_raw = self._vehicle_status.raw
-            if prev_raw:
+            prev_status = self._vehicle_status
+            prev_raw = prev_status.raw
+            if prev_raw and data.get("source") != "sqlite":
                 data = merge_status(prev_raw, data)
-            self._vehicle_status = self._parse_status(data)
+            parsed = self._parse_status(data)
+            if data.get("source") == "sqlite":
+                if parsed.last_update is None and prev_status.last_update is not None:
+                    parsed.last_update = prev_status.last_update
+                if parsed.bms_observed_at is None and prev_status.bms_observed_at is not None:
+                    parsed.bms_observed_at = prev_status.bms_observed_at
+            self._vehicle_status = parsed
         except XPengAPIError as exc:
             raise UpdateFailed(str(exc)) from exc
         except NoVerifiedTransportError:
@@ -315,7 +324,19 @@ class XPengClient:
 
     def _parse_status(self, data: dict) -> VehicleStatus:
         """Parse the vehicle status response into VehicleStatus."""
-        vs = VehicleStatus(raw=data, last_update=time.time())
+        raw_obs = (
+            data["observed_at"]
+            if "observed_at" in data
+            else data.get("state_observed_at")
+        )
+        obs_ts = _nonneg_float(raw_obs)
+        if obs_ts is not None and obs_ts > 0:
+            last_update: float | None = obs_ts
+        elif data.get("source") == "sqlite":
+            last_update = None
+        else:
+            last_update = time.time()
+        vs = VehicleStatus(raw=data, last_update=last_update)
 
         # Battery & range — explicit key-membership so 0 is honoured
         vs.battery_level = (
@@ -363,26 +384,27 @@ class XPengClient:
         vs.is_climate_on = (
             None if ac_status is None else ac_status in (1, True, "on")
         )
-        vs.climate_temp = (
+        raw_ac_temp = (
             data["acTemperature"]
             if "acTemperature" in data
             else data.get("targetTemp")
         )
+        vs.climate_temp = _hvac_target_temp(raw_ac_temp)
 
-        # Tire pressure — unverified: unit/verb unknown, values carried raw.
-        # Prefer the agreed tire_fl/fr/rl/rr keys (mqtt_inbound convention);
-        # fall back to tpms_pressure_* (collectors.py TirePressure keys).
+        # Tire pressure — unverified: unit/verb unknown, values carried raw
+        # after filtering the 701 invalid sentinel, negatives, and non-finite
+        # floats. Prefer tire_fl/fr/rl/rr; fall back to tpms_pressure_*.
         # Explicit key-membership so a reported 0 is honoured, absence is None.
-        vs.tire_fl = (
+        vs.tire_fl = _valid_tire_pressure(
             data["tire_fl"] if "tire_fl" in data else data.get("tpms_pressure_fl")
         )
-        vs.tire_fr = (
+        vs.tire_fr = _valid_tire_pressure(
             data["tire_fr"] if "tire_fr" in data else data.get("tpms_pressure_fr")
         )
-        vs.tire_rl = (
+        vs.tire_rl = _valid_tire_pressure(
             data["tire_rl"] if "tire_rl" in data else data.get("tpms_pressure_rl")
         )
-        vs.tire_rr = (
+        vs.tire_rr = _valid_tire_pressure(
             data["tire_rr"] if "tire_rr" in data else data.get("tpms_pressure_rr")
         )
 

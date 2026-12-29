@@ -59,6 +59,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import re
 import stat
 import tempfile
 from datetime import datetime, timezone
@@ -668,6 +669,23 @@ def _check_flat(row: Mapping[str, Any]) -> None:
                          f"columns of their own before writing")
 
 
+_PLAIN_NEG_NUM_RE = re.compile(r"^-[0-9]+(?:\.[0-9]+)?$")
+
+
+def _neutralize_csv_cell(value: Any) -> Any:
+    """Prefix spreadsheet formula triggers (CWE-1236) while keeping plain negatives intact."""
+    if not isinstance(value, str) or not value:
+        return value
+    if value[0] in ("\t", "\r"):
+        return "'" + value
+    stripped = value.lstrip(" \t")
+    if stripped and stripped[0] in ("=", "+", "-", "@"):
+        if stripped[0] == "-" and _PLAIN_NEG_NUM_RE.match(stripped):
+            return value
+        return "'" + value
+    return value
+
+
 def _carry_mode(target: Path, replacement: str) -> None:
     """Give the replacement file the mode the target already had, if any.
 
@@ -676,7 +694,10 @@ def _carry_mode(target: Path, replacement: str) -> None:
     next run — a behaviour change nothing in this function asks for.
     """
     try:
-        mode = stat.S_IMODE(os.stat(target).st_mode)
+        st = os.lstat(target)
+        if stat.S_ISLNK(st.st_mode):
+            return
+        mode = stat.S_IMODE(st.st_mode)
     except OSError:
         return                       # first write; the temp file's own mode stands
     os.chmod(replacement, mode)
@@ -728,7 +749,12 @@ def write_csv(rows: Iterable[Mapping[str, Any]],
             writer.writeheader()
             for row in rows:
                 _check_flat(row)
-                writer.writerow(row)
+                safe_row = {
+                    col: _neutralize_csv_cell(row[col])
+                    for col in columns
+                    if col in row
+                }
+                writer.writerow(safe_row)
         _carry_mode(target, temp_name)
         os.replace(temp_name, target)
     except BaseException:
@@ -756,6 +782,23 @@ def write_json(rows: Any, path: Union[str, Path]) -> Path:
     target = Path(path)
     if str(target.parent) not in ("", "."):
         target.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(rows, ensure_ascii=False, indent=2, default=str)
-    target.write_text(text + "\n", encoding="utf-8")
+    text = json.dumps(rows, ensure_ascii=False, indent=2, default=str) + "\n"
+    handle_fd, temp_name = tempfile.mkstemp(
+        dir=str(target.parent),
+        prefix=target.name + ".",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(handle_fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        _carry_mode(target, temp_name)
+        os.replace(temp_name, target)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
     return target
