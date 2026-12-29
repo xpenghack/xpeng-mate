@@ -312,7 +312,8 @@ def parse_gb32960_b64_line(
     line: str, *, verify_checksum: bool = False
 ) -> Optional[Dict[str, Any]]:
     """Decode one Base64 text line from ``gb.txt``."""
-    cleaned = line.strip()
+    # Real T4G xp_cancollector appends a trailing NUL byte before newline (`...\x00\n`).
+    cleaned = line.strip(" \t\r\n\x00")
     if len(cleaned) < 40 or len(cleaned) > MAX_GB32960_LINE_CHARS:
         return None
     try:

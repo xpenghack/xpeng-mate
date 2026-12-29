@@ -91,6 +91,11 @@ def test_gb32960_150_cell_parse_import_and_report(tmp_path: Path) -> None:
     assert len(parsed["probes_c"]) == 36
     assert parsed["cell_diff_mv"] == 36
 
+    # Real T4G xp_cancollector writes a trailing NUL byte before newline.
+    parsed_nul = parse_gb32960_b64_line(line1 + "\x00\n")
+    assert parsed_nul is not None
+    assert parsed_nul["soc_hv"] == 75
+
     gb_dir = tmp_path / "2026_12_28"
     gb_dir.mkdir()
     (gb_dir / "gb.txt").write_text(line1 + "\n" + line2 + "\n", encoding="utf-8")
