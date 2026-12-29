@@ -30,9 +30,14 @@ except ImportError:  # pragma: no cover - standalone import without package
 TO_REDACT = frozenset(
     {
         "access_token",
+        "accesstoken",
         "refresh_token",
+        "refreshtoken",
         "ptoken",
         "device_id",
+        "deviceid",
+        "target_id",
+        "targetid",
         "token",
         "password",
         "secret",
@@ -40,6 +45,7 @@ TO_REDACT = frozenset(
         "xp_authorization",
         "vin",
         "plate_no",
+        "plateno",
         "plate",
         "latitude",
         "longitude",

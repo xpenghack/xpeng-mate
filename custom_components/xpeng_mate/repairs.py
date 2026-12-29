@@ -100,10 +100,17 @@ def evaluate_health_issues(
         )
         if (valid_ts := _valid_positive_ts(ts)) is not None
     ]
+    if isinstance(stale_hours, bool) or not isinstance(stale_hours, (int, float)):
+        eff_stale_hours = DEFAULT_STALE_HOURS
+    else:
+        eff_stale_hours = float(stale_hours)
+        if not math.isfinite(eff_stale_hours) or eff_stale_hours <= 0:
+            eff_stale_hours = DEFAULT_STALE_HOURS
+
     if timestamps:
         freshest = max(timestamps)
         age_hours = (now - freshest) / 3600.0
-        if math.isfinite(age_hours) and age_hours > float(stale_hours):
+        if math.isfinite(age_hours) and age_hours > eff_stale_hours:
             issues.append(
                 HealthIssue(
                     translation_key=ISSUE_STALE_TELEMETRY,

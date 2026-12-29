@@ -104,7 +104,9 @@ class XPengClimate(CoordinatorEntity, ClimateEntity):
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set target temperature (validated within safe HVAC bounds)."""
-        raw = kwargs.get(ATTR_TEMPERATURE, DEFAULT_TEMP)
+        raw = kwargs.get(ATTR_TEMPERATURE)
+        if raw is None:
+            raw = DEFAULT_TEMP
         if isinstance(raw, bool):
             raise ValueError(f"Invalid boolean temperature: {raw!r}")
         temp = float(raw)

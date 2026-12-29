@@ -90,13 +90,16 @@ def parse_gb32960_raw(
         return None
 
     has_bcc = len(raw) >= 24 + data_len + 1
+    exact_len = len(raw) == 24 + data_len + 1
     expected_bcc = compute_gb32960_bcc(raw, data_len) if has_bcc else None
     actual_bcc = raw[24 + data_len] if has_bcc else None
-    checksum_valid = bool(has_bcc and actual_bcc == expected_bcc)
+    checksum_valid = bool(has_bcc and exact_len and actual_bcc == expected_bcc)
+    if not has_bcc:
+        return None
     if verify_checksum:
         if not checksum_valid:
             return None
-    elif has_bcc and actual_bcc != expected_bcc and actual_bcc != 0x00:
+    elif actual_bcc != expected_bcc and actual_bcc != 0x00:
         # Reject corrupted wire frames with non-zero mismatched BCC while
         # preserving compatibility with synthetic 0x00-trailer fixtures.
         return None

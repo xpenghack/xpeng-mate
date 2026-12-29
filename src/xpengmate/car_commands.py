@@ -327,7 +327,8 @@ class MqttCommandSpec:
     capability_keys: Tuple[str, ...] = ()
 
 
-#: Read-only full status trigger via MQTT (no vehicle wake-up required).
+#: Read-only full status trigger via MQTT (wakes parked T-Box within ~12s;
+#: avoid tight idle polling to protect the 12V auxiliary battery).
 READ_STATUS_MQTT = MqttCommandSpec(
     id="status.read",
     group="query",
