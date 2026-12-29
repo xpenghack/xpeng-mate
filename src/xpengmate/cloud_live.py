@@ -718,8 +718,8 @@ def run_live_loop(
     redact: bool = True,
     adaptive: bool = True,
     active_interval: float = 60.0,
-    idle_interval: float = 600.0,
-    max_idle_interval: float = 900.0,
+    idle_interval: float = 3600.0,
+    max_idle_interval: float = 21600.0,
     geofence_file: Optional[Path] = None,
     tariff_file: Optional[Path] = None,
 ) -> int:

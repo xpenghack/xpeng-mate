@@ -401,10 +401,14 @@ def build_parser() -> argparse.ArgumentParser:
                     help="disable adaptive driving/charging/idle sampling intervals")
     lp.add_argument("--active-interval", type=float, default=60.0,
                     help="polling interval in seconds while driving or charging (default: 60)")
-    lp.add_argument("--idle-interval", type=float, default=600.0,
-                    help="base polling interval in seconds while parked/idle (default: 600)")
-    lp.add_argument("--max-idle-interval", type=float, default=900.0,
-                    help="maximum idle polling interval in seconds (default: 900)")
+    lp.add_argument("--idle-interval", type=float, default=3600.0,
+                    help="base polling interval in seconds while parked/idle "
+                         "(default: 3600; st=19 wakes T-Box — avoid <1800s to "
+                         "protect the 12V battery)")
+    lp.add_argument("--max-idle-interval", type=float, default=21600.0,
+                    help="maximum idle polling interval in seconds while parked "
+                         "(default: 21600 = 6h; protects 12V battery from "
+                         "frequent wakeups)")
     lp.add_argument("--geofence-file", default=None,
                     help="optional 0600 geofence JSON file for drive start/end labels")
     lp.add_argument("--tariff-file", default=None,

@@ -28,6 +28,7 @@
    - MQTT 3.1.1 `CONNECT` flags 必须设置 **`0xC2`**（Username `0x80` | Password `0x40` | CleanSession `0x02`）；漏设账密标志会导致 broker 返回 `CONNACK rc=5`（Not Authorized）；
    - `clientId` 须附加客户端版本后缀（如 `<clientId>:2.0:V5.19.0:com.xpengmobile`）；
    - 订阅 `Xmart/Msg/User/<uid>` 与 `Xp/Msg/Push/<deviceId>` 后，向 `Xmart/Send/User/<uid>` 发布只读 `service_type=19, msg_type=2, msg_content={"cmd_type": 2}`；车端会先回一条**不含 `instant`** 的受理确认帧，随后返回带完整 `instant` / `interval` 的第二段快照，采集端必须跳过首段确认帧继续等待完整快照。
+   - **⚠️ 12V 蓄电池保护红线（实车验证）**：`service_type=19, cmd_type=2` **并非纯读云端缓存**，小鹏云端会下发指令拉醒车端 T-Box（实测请求发出约 12 秒后车端触发 `bootup`）。若在车辆长期静置时以 `600–900s`（10–15 分钟，96 次/天）高频轮询，会反复打断深睡并迫使整车每天多次启动高压 DC-DC 给 12V 小电瓶补电（实测达 3–4 次/天、累计 3–4 小时），冬季低温下易触发官方远程诊断报「蓄电池电量/健康度偏低」。因此 **驻车空闲轮询应设为 `--idle-interval 3600 --max-idle-interval 21600`（6 小时）或直接改用被动式局域网直推 `POST /api/ingest/local`（零主动唤醒）**。
 3. **字段语义与边界陷阱（已固化进 [cloud_live.py](../src/xpengmate/cloud_live.py) 与单测）**：
    - **充电中判据**：`instant.charge.charging_state` 是多态枚举（实车空闲态可出现 `15` 等非零值），**不可**简单按 `bool(charging_state)` 判定；须以 `time_to_complete_charge_min > 0` 或 `charging_state == 1` 为准；插枪状态独立读取 `charge_gun_status > 0`。
    - **门锁与空调三态**：`driver_door_lock_st` 与 `hvac_on` 可能出现 `-1` 等未同步哨兵值，须严格仅认 `1`（开/已锁）与 `0`（关/未锁），其余一律保留 `None`（HA 显示 `unknown`），严禁将 `-1` 误判为“未锁”。
@@ -46,7 +47,7 @@
    - `.env` 与私有 PKI CA 链（`ca-bundle.pem`，需包含完整 **Root CA + Intermediate CA**）应存放在 **HA `/config` 之外、且任何 Git 仓库之外** 的专用目录（如 `~/.config/xpengmate/`，目录 `0700`、`.env` `0600`），避免被 HA `auto_backup` 打包、被 `/config/www` 静态暴露或被运维仓库误提交；
    - 将 `.env` 从开发机迁移到目标服务器时，**务必同步复制 `ca-bundle.pem` 并修正 `.env` 中的 `XPENG_CA_BUNDLE` 路径**，否则目标机启动即报 CA 文件不存在。
 2. **解耦架构：外部 `systemd` 采集 + HA 只读 SQLite 桥接 + TimescaleDB/Grafana 归档**：
-   - 在宿主机部署 `xpengmate live-poll --env-file ... --db .../xpengmate.db --geofence-file .../geofences.json --loop --interval 60 --idle-interval 600`（如独立 `systemd` 服务，安装代码与 HA 配置目录分离，默认 `UMask=0022` 以便 HA 容器只读读取 WAL/SHM，同时 `.env` 续期写回在代码内强制 `0600` 原子替换；脚本内部通过 `Path(__file__).resolve().parent` 解析源码目录，避免迁移安装路径后失效）；
+   - 如需云端轮询，可在宿主机部署 `xpengmate live-poll --env-file ... --db .../xpengmate.db --geofence-file .../geofences.json --loop --active-interval 60 --idle-interval 3600 --max-idle-interval 21600`（注意避免 `<1800s` 的驻车轮询以防频繁唤醒损耗 12V 蓄电池；若已部署车端被动直推 `POST /api/ingest/local`，日常可停用云端常驻轮询仅按需单次调用）；安装代码与 HA 配置目录分离，默认 `UMask=0022` 以便 HA 容器只读读取 WAL/SHM，同时 `.env` 续期写回在代码内强制 `0600` 原子替换；脚本内部通过 `Path(__file__).resolve().parent` 解析源码目录，避免迁移安装路径后失效；
    - HA 侧使用 `custom_components/xpeng_mate` 的 `transport: sqlite` 模式只读轮询 `xpengmate.db`（每 60 秒读取最新状态行与 `raw_json`），**无需在 HA 内保存任何小鹏账号 token**，且全部控车服务保持 `fail-closed` 保护；
    - 长期历史遥测通过独立 `systemd` timer（如每 15 分钟）执行 `xpengmate pg-sync` 增量同步至 TimescaleDB / PostgreSQL 供 Grafana 消费，与 SQLite 采集解耦。
 3. **Home Assistant 主题、地理围栏与 Grafana 11 常见坑位**：
