@@ -28,7 +28,13 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
 from .analytics_ext import compute_local_bms_health
-from .gb32960 import build_cell_health_summary, render_bms_cell_report_html
+from .gb32960 import (
+    build_cell_health_summary,
+    compare_cell_snapshots,
+    render_bms_cell_report_html,
+    render_bms_diff_html,
+)
+from .live_ui import render_live_cockpit_html
 from .local_ingest import MAX_INGEST_BODY_BYTES, ingest_local_payload
 from .models import UNKNOWN_UNIT
 from .storage import Database
@@ -329,6 +335,101 @@ def dispatch_request(
         body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
         return 200, "application/json; charset=utf-8", body
 
+    if route == "/api/bms/diff":
+        vin = (query.get("vin") or [None])[0] or None
+        older_s = (query.get("older") or [None])[0]
+        newer_s = (query.get("newer") or [None])[0]
+        older_ts = _parse_optional_float(older_s)
+        newer_ts = _parse_optional_float(newer_s)
+        payload = {
+            "ok": True,
+            "version": __version__,
+            "generated_at": _utc_now_iso(),
+            "db_exists": db_path.exists(),
+            "redacted": bool(redact),
+        }
+        if db_path.exists():
+            db = Database(db_path, read_only=True)
+            try:
+                payload["diff"] = compare_cell_snapshots(
+                    db, vin=vin, older_ts=older_ts, newer_ts=newer_ts
+                )
+            finally:
+                db.close()
+        body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
+        return 200, "application/json; charset=utf-8", body
+
+    if route == "/api/trips":
+        vin = (query.get("vin") or [None])[0] or None
+        limit_raw = (query.get("limit") or ["50"])[0]
+        try:
+            limit = max(1, min(200, int(limit_raw)))
+        except (TypeError, ValueError):
+            limit = 50
+        payload = {
+            "ok": True,
+            "version": __version__,
+            "generated_at": _utc_now_iso(),
+            "redacted": bool(redact),
+            "trips": [],
+        }
+        if db_path.exists():
+            db = Database(db_path, read_only=True)
+            try:
+                vehicles = db.vehicles()
+                target_vin = vin or (str(vehicles[0]["vin"]) if vehicles else None)
+                if target_vin:
+                    payload["vin"] = _redact_vin(target_vin) if redact else target_vin
+                    trip_rows = db.trips(target_vin, limit=limit)
+                    items: List[Dict[str, Any]] = []
+                    for tr in trip_rows:
+                        tid = int(tr["trip_id"])
+                        track_pts: List[List[float]] = []
+                        if not redact:
+                            for pt in db.aggregate(
+                                "SELECT x, y FROM trip_track_points WHERE vin=? AND trip_id=? ORDER BY seq ASC",
+                                (target_vin, tid),
+                            ).fetchall():
+                                if pt["x"] is not None and pt["y"] is not None:
+                                    track_pts.append([float(pt["x"]), float(pt["y"])])
+                        items.append(
+                            {
+                                "trip_id": tid,
+                                "start_ts_ms": _row_field(tr, "start_ts_ms"),
+                                "end_ts_ms": _row_field(tr, "end_ts_ms"),
+                                "duration_ms": _row_field(tr, "duration_ms"),
+                                "distance": _row_field(tr, "distance"),
+                                "assisted_distance": _row_field(tr, "assisted_distance"),
+                                "avg_speed": _row_field(tr, "avg_speed"),
+                                "max_speed": _row_field(tr, "max_speed"),
+                                "energy_per_distance": _row_field(tr, "energy_per_distance"),
+                                "start_location": None if redact else _row_field(tr, "start_location"),
+                                "end_location": None if redact else _row_field(tr, "end_location"),
+                                "track_points": track_pts,
+                            }
+                        )
+                    payload["trips"] = items
+            finally:
+                db.close()
+        body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
+        return 200, "application/json; charset=utf-8", body
+
+    if route in ("/live", "/live.html"):
+        return 200, "text/html; charset=utf-8", render_live_cockpit_html().encode("utf-8")
+
+    if route in ("/bms/diff", "/bms-diff.html"):
+        if not db_path.exists():
+            return 200, "text/html; charset=utf-8", _empty_db_html(db_path).encode("utf-8")
+        vin = (query.get("vin") or [None])[0] or None
+        older_ts = _parse_optional_float((query.get("older") or [None])[0])
+        newer_ts = _parse_optional_float((query.get("newer") or [None])[0])
+        db = Database(db_path, read_only=True)
+        try:
+            doc = render_bms_diff_html(db, vin=vin, older_ts=older_ts, newer_ts=newer_ts)
+        finally:
+            db.close()
+        return 200, "text/html; charset=utf-8", doc.encode("utf-8")
+
     if route in ("/", "/index.html"):
         if not db_path.exists():
             return 200, "text/html; charset=utf-8", _empty_db_html(db_path).encode("utf-8")
@@ -354,6 +455,18 @@ def dispatch_request(
 
     body = json.dumps({"error": "not_found", "path": route}, ensure_ascii=False).encode("utf-8")
     return 404, "application/json; charset=utf-8", body
+
+
+def _parse_optional_float(raw: Optional[str]) -> Optional[float]:
+    if raw is None or not raw.strip():
+        return None
+    try:
+        val = float(raw)
+    except ValueError:
+        return None
+    if val != val or val in (float("inf"), float("-inf")):
+        return None
+    return val
 
 
 def _extract_bearer_token(headers: Optional[Mapping[str, str]]) -> str:

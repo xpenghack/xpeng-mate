@@ -7,9 +7,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/comicchang/xpeng-mate/actions/workflows/ci.yml"><img src="https://github.com/comicchang/xpeng-mate/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
-  <a href="https://github.com/comicchang/xpeng-mate/actions/workflows/hacs.yml"><img src="https://github.com/comicchang/xpeng-mate/actions/workflows/hacs.yml/badge.svg" alt="HACS & hassfest"/></a>
-  <a href="https://github.com/comicchang/xpeng-mate/releases"><img src="https://img.shields.io/github/v/release/comicchang/xpeng-mate?include_prereleases" alt="Release"/></a>
+  <a href="https://github.com/xpenghack/xpeng-mate/actions/workflows/ci.yml"><img src="https://github.com/xpenghack/xpeng-mate/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
+  <a href="https://github.com/xpenghack/xpeng-mate/actions/workflows/hacs.yml"><img src="https://github.com/xpenghack/xpeng-mate/actions/workflows/hacs.yml/badge.svg" alt="HACS & hassfest"/></a>
+  <a href="https://github.com/xpenghack/xpeng-mate/releases"><img src="https://img.shields.io/github/v/release/xpenghack/xpeng-mate?include_prereleases" alt="Release"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"/></a>
   <img src="https://img.shields.io/badge/Python-3.9%2B-3776ab.svg" alt="Python 3.9+"/>
   <img src="https://img.shields.io/badge/Home%20Assistant-HACS-41bdf5.svg" alt="Home Assistant HACS"/>
@@ -193,8 +193,10 @@ XPENG_PG_DSN='postgresql://<user>:<pass>@<host>:5432/xpengmate' xpengmate --db x
 | `collect` | Run one full cycle (state + charging + trips + optional energy) | Yes | Yes |
 | `daemon` | Loop collection (`--interval`, `--sampler-interval`, `--auto-refresh`, `--geofence-file`, `--geofence-coord-system`, `--prune-days`, `--mqtt-*`) | Yes | Yes |
 | `html` | Render a single-file offline HTML report (inline SVG: TPMS / charging curves / trip track) | No | No |
-| `serve` | Launch the zero-dependency Web Dashboard (`/`, `/bms`, `/api/status`, `/api/bms`, `/healthz`, and authenticated `POST /api/ingest/local`; supports `--redact`) | No | No |
+| `serve` | Launch the zero-dependency Web Dashboard (`/`, `/live` interactive cockpit, `/bms`, `/bms/diff`, `/api/status`, `/api/bms`, `/api/trips`, `/healthz`, and authenticated `POST /api/ingest/local`) | No | No |
 | `import-gb32960` | Import plaintext GB/T 32960 `gb.txt` frames (150-cell voltages & 36 temperature probes) with optional standalone HTML health report | No | No |
+| `bms-report` | Print a compact BMS & 150-cell diagnostic scorecard (`--format md\|text\|json`) | No | No |
+| `demo-db` | Generate a deterministic 30-day synthetic demo SQLite DB (zero credentials required) | No | No |
 | `sync-pg` | Idempotently sync SQLite to PostgreSQL for Grafana (supports `--dry-run`) | No* | No |
 | `geofence` | Manage local `0600` geofence JSON (`list` / `add` / `remove`; `--coord-system gcj02` auto-converts to WGS84) | No | No |
 | `login` | Print the 3-step SMS + captcha login protocol guide & backup import recommendation | No | No |
@@ -223,7 +225,7 @@ Located at `custom_components/xpeng_mate/` (domain `xpeng_mate`) with **English 
 
 **Option A: HACS (Recommended)**
 1. In Home Assistant, open **HACS → ⋮ → Custom repositories**.
-2. Add `https://github.com/comicchang/xpeng-mate` as category **Integration**.
+2. Add `https://github.com/xpenghack/xpeng-mate` as category **Integration**.
 3. Install **XPengMate** and restart Home Assistant.
 4. Go to **Settings → Devices & Services → Add Integration** and search for **XPengMate**.
 
@@ -243,7 +245,7 @@ Copy `custom_components/xpeng_mate/` into your Home Assistant config directory's
 - **Binary sensors (10)**: `is_locked`, `is_charging`, `is_plugged_in`, `trunk_open`, `doors_open`, `windows_open`, `sentry_mode`, `cdcu_awake`, `dcdc_active`, and `gb32960_alarm`.
 - **Control entities (3)**: `lock.door_lock`, `climate.air_conditioning` (16–32 °C, step 0.5), `switch.charging`.
 - **Control services (8)**: `find_vehicle`, `whistle`, `double_flash`, `open_trunk`, `close_trunk`, `start_vehicle`, `start_charging`, `stop_charging`.
-- **Companion Lovelace Dashboard, Themes & BMS Alerts**: Run `xpengmate ha-dashboard --out lovelace.xpeng-mate` (add `--with-eva-tab` or `--style eva` for the optional NERV CRT console) together with the bundled themes in `homeassistant/themes/` and alert templates in [homeassistant/packages/xpeng_mate_bms_alerts.yaml](homeassistant/packages/xpeng_mate_bms_alerts.yaml).
+- **Companion Lovelace Dashboard, Themes, Diagnostics & BMS Alerts**: Run `xpengmate ha-dashboard --out lovelace.xpeng-mate` (add `--with-bms-tab`, `--with-eva-tab`, or `--style eva`) together with built-in redacted `diagnostics.py`, bundled themes in `homeassistant/themes/`, and alert templates in [homeassistant/packages/xpeng_mate_bms_alerts.yaml](homeassistant/packages/xpeng_mate_bms_alerts.yaml).
 
 ### Home Assistant Dashboard Previews (Redacted)
 

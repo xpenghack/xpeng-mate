@@ -4,7 +4,7 @@
 
 ## 当前态
 
-- **v0.6.0 已就绪**（云端实时轮询 + 车端局域网直推 `POST /api/ingest/local` + T4G 低功耗节点融合 + GB/T 32960 150 节电芯深度体检 `/bms` & `/api/bms` + Home Assistant 36 实体与 BMS 告警包 + Grafana 8 份仪表盘 + HACS 2.x 绿灯），详见 [CHANGELOG.md](CHANGELOG.md)。
+- **v0.7.0 已就绪**（已迁至 `xpenghack/xpeng-mate`，新增零外链 `/live` 交互驾驶舱、`/bms/diff` 双快照电芯去偏对比、`demo-db` 零凭据演示引擎、`bms-report` CLI、温度续航矩阵与 10%→80% 快充曲线分析、HA 官方 `diagnostics.py` 与 `--with-bms-tab` 专属视图），详见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 已完成线
 

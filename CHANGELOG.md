@@ -4,6 +4,24 @@
 
 > 0.1.0 之前为内部开发阶段，没有公开发布版本。
 
+## [0.7.0] - 2026-12-29
+
+### 新增
+
+- **零外链交互式实时驾驶舱与双快照电芯对比（`live_ui.py` / `gb32960.py` / `server.py`）**：
+  - `xpengmate serve` 新增 `GET /live`（纯零 CDN 原生 Canvas/JS 实时交互驾驶舱，自动轮询 `/api/status`、`/api/bms`、`/api/trips`，支持行程距离筛选、点选行程 Canvas 离线轨迹与 150 节电芯悬停读数），同时保持 `/` 零脚本静态报告契约不变。
+  - 新增 `GET /bms/diff` 与 `GET /api/bms/diff`（双快照均值去偏 ΔmV 对比器，剥离全局 SOC 差异并高亮相对走弱/走强 Top 10 电芯）及 `GET /api/trips`（`--redact` 模式下自动隐藏 VIN、起终点地址与轨迹坐标）。
+- **零凭据合成演示引擎与 BMS 体检评分卡（`demo_data.py` / `cli.py` / `analytics_ext.py`）**：
+  - 新增 `xpengmate demo-db --out <path> [--days 30]`，纯标准库生成 30 天确定性脱敏数据集（行程轨迹、800V 快充功率曲线、四轮胎压、驻车掉电、12V DC-DC 补电锯齿与 150 节电芯 GB/T 32960 快照），支持 10 秒零凭据体验全栈；并加入 GitHub Actions CI 端到端冒烟步骤。
+  - 新增 `xpengmate bms-report [--format md|text|json]` 体检评分卡 CLI；`analytics_ext.py` 新增温度–续航达成率矩阵（`compute_temp_range_efficiency`）与充电 10%→80% 功率曲线分桶（`compute_charge_curve_profile`）。
+- **Home Assistant 官方 Diagnostics 与 BMS 专属视图**：
+  - 新增 `custom_components/xpeng_mate/diagnostics.py`（`async_get_config_entry_diagnostics`，全量脱敏 VIN/token/坐标/路径导出排障包）。
+  - `xpengmate ha-dashboard --with-bms-tab` 新增独立 `BMS 电芯` 视图，集中展示 12 项高压 BMS/T4G 实体与 24h 历史趋势图。
+
+### 变更
+
+- **仓库组织迁移**：统一将文档、徽章、`Dockerfile`、`pyproject.toml` 与 HACS `manifest.json` 链接更新至新组织 `xpenghack/xpeng-mate`。
+
 ## [0.6.0] - 2026-12-29
 
 ### 新增

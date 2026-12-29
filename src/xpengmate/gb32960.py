@@ -40,7 +40,10 @@ __all__ = [
     "iter_gb32960_files",
     "import_gb32960_path",
     "build_cell_health_summary",
+    "compare_cell_snapshots",
     "render_bms_cell_report_html",
+    "render_bms_diff_html",
+    "format_bms_report",
 ]
 
 _TZ_CN = timezone(timedelta(hours=8))
@@ -1037,7 +1040,7 @@ def render_bms_cell_report_html(db: Database, *, vin: Optional[str] = None) -> s
 <body>
 <div class="wrap">
   <h1>{model_lbl} · {lat['cell_count']} 节动力电芯健康体检 <span class="badge">{html.escape(summary['grade'])}</span></h1>
-  <div class="sub">VIN: {html.escape(summary['vin_masked'])} · 覆盖区间: {html.escape(summary['first_ts'])} ~ {html.escape(summary['latest_ts'])} · 快照数: {summary['snapshot_count']} · <a href="/">← 返回总览</a></div>
+  <div class="sub">VIN: {html.escape(summary['vin_masked'])} · 覆盖区间: {html.escape(summary['first_ts'])} ~ {html.escape(summary['latest_ts'])} · 快照数: {summary['snapshot_count']} · <a href="/">← 返回总览</a> · <a href="/live">实时驾驶舱</a> · <a href="/bms/diff">双快照电芯对比</a></div>
 
   <div class="kpis">
     <div class="kpi"><div class="lbl">最新单体压差</div><div class="val">{lat['cell_diff_mv']} mV</div><div class="hint">区间均值 {st['avg_diff_mv']} mV / 峰值 {st['max_diff_mv']} mV</div></div>
@@ -1092,3 +1095,347 @@ def render_bms_cell_report_html(db: Database, *, vin: Optional[str] = None) -> s
 </body>
 </html>
 """
+
+
+def _pick_snapshot(rows: Sequence[Mapping[str, Any]], ts: Optional[float], fallback_idx: int) -> Mapping[str, Any]:
+    if ts is not None:
+        return min(rows, key=lambda r: abs(float(r["observed_at"]) - ts))
+    return rows[fallback_idx]
+
+
+def compare_cell_snapshots(
+    db: Database,
+    *,
+    vin: Optional[str] = None,
+    older_ts: Optional[float] = None,
+    newer_ts: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Compare two full-cell GB/T 32960 snapshots using mean-centred ΔmV.
+
+    Comparing each cell's offset from its snapshot mean removes global SOC
+    shifts so persistent degradation or rebalancing stands out clearly.
+    """
+    vehicles = db.vehicles()
+    target_vin = vin or (str(vehicles[0]["vin"]) if vehicles else None)
+    if not target_vin:
+        return {"has_data": False, "reason": "no_vehicle"}
+
+    snaps = db.gb32960_cell_snapshots(target_vin, limit=500)
+    if len(snaps) < 2:
+        return {
+            "has_data": False,
+            "vin_masked": _mask_vin(target_vin),
+            "snapshot_count": len(snaps),
+            "reason": "need_at_least_two_snapshots",
+        }
+
+    ordered = list(reversed(snaps))  # oldest -> newest
+    old_row = _pick_snapshot(ordered, older_ts, 0)
+    new_row = _pick_snapshot(ordered, newer_ts, -1)
+    if float(old_row["observed_at"]) > float(new_row["observed_at"]):
+        old_row, new_row = new_row, old_row
+
+    old_cells = _safe_int_list(old_row["cells_json"])
+    new_cells = _safe_int_list(new_row["cells_json"])
+    n = min(len(old_cells), len(new_cells))
+    if n < 2:
+        return {
+            "has_data": False,
+            "vin_masked": _mask_vin(target_vin),
+            "reason": "insufficient_cell_arrays",
+        }
+
+    old_mean = sum(old_cells[:n]) / n
+    new_mean = sum(new_cells[:n]) / n
+    per_cell: List[Dict[str, Any]] = []
+    for i in range(n):
+        old_off = old_cells[i] - old_mean
+        new_off = new_cells[i] - new_mean
+        per_cell.append(
+            {
+                "cell_idx": i + 1,
+                "old_mv": old_cells[i],
+                "new_mv": new_cells[i],
+                "raw_delta_mv": new_cells[i] - old_cells[i],
+                "old_offset_mv": round(old_off, 2),
+                "new_offset_mv": round(new_off, 2),
+                "offset_delta_mv": round(new_off - old_off, 2),
+            }
+        )
+
+    degrading = sorted(per_cell, key=lambda x: x["offset_delta_mv"])[:10]
+    improving = sorted(per_cell, key=lambda x: x["offset_delta_mv"], reverse=True)[:10]
+
+    def _meta(row: Mapping[str, Any]) -> Dict[str, Any]:
+        return {
+            "observed_at": float(row["observed_at"]),
+            "gb_ts": row["gb_ts"] or "",
+            "soc_hv": row["soc_hv"],
+            "pack_volt": row["pack_volt"],
+            "pack_current": row["pack_current"],
+            "cell_diff_mv": row["cell_diff_mv"],
+            "cell_std_mv": row["cell_std_mv"],
+        }
+
+    diff_delta = (
+        int(new_row["cell_diff_mv"]) - int(old_row["cell_diff_mv"])
+        if (new_row["cell_diff_mv"] is not None and old_row["cell_diff_mv"] is not None)
+        else None
+    )
+    return {
+        "has_data": True,
+        "vin_masked": _mask_vin(target_vin),
+        "cell_count": n,
+        "older": _meta(old_row),
+        "newer": _meta(new_row),
+        "elapsed_hours": round(
+            (float(new_row["observed_at"]) - float(old_row["observed_at"])) / 3600.0, 2
+        ),
+        "cell_diff_delta_mv": diff_delta,
+        "top_degrading_cells": degrading,
+        "top_improving_cells": improving,
+        "per_cell": per_cell,
+        "available_snapshots": [
+            {
+                "observed_at": float(r["observed_at"]),
+                "gb_ts": r["gb_ts"] or "",
+                "soc_hv": r["soc_hv"],
+                "cell_diff_mv": r["cell_diff_mv"],
+            }
+            for r in ordered
+        ],
+    }
+
+
+def _svg_offset_delta_bars(per_cell: Sequence[Mapping[str, Any]]) -> str:
+    if not per_cell:
+        return "<p class='muted'>暂无逐节对比数据</p>"
+    w, h = 960, 220
+    pad_l, pad_r, pad_t, pad_b = 48, 16, 18, 28
+    plot_w = w - pad_l - pad_r
+    plot_h = h - pad_t - pad_b
+    vals = [float(c["offset_delta_mv"]) for c in per_cell]
+    bound = max(8.0, max(abs(v) for v in vals) * 1.15)
+    mid_y = pad_t + plot_h / 2.0
+    n = len(per_cell)
+    bar_w = max(2.0, plot_w / n - 0.8)
+    parts: List[str] = [
+        f"<svg viewBox='0 0 {w} {h}' class='chart' role='img' aria-label='Cell offset delta chart'>",
+        f"<rect x='{pad_l}' y='{pad_t}' width='{plot_w}' height='{plot_h}' fill='#0b1220' rx='6'/>",
+        f"<line x1='{pad_l}' y1='{mid_y:.1f}' x2='{w - pad_r}' y2='{mid_y:.1f}' stroke='#64748b' stroke-width='1'/>",
+        f"<text x='{pad_l - 6}' y='{pad_t + 10}' text-anchor='end' fill='#22c55e' font-size='10'>+{bound:.0f}</text>",
+        f"<text x='{pad_l - 6}' y='{mid_y + 4:.1f}' text-anchor='end' fill='#94a3b8' font-size='10'>0</text>",
+        f"<text x='{pad_l - 6}' y='{pad_t + plot_h}' text-anchor='end' fill='#f97316' font-size='10'>-{bound:.0f}</text>",
+    ]
+    for idx, c in enumerate(per_cell):
+        v = float(c["offset_delta_mv"])
+        x = pad_l + (idx * plot_w) / n
+        bh = max(1.5, (abs(v) / bound) * (plot_h / 2.0))
+        y = (mid_y - bh) if v >= 0 else mid_y
+        color = "#22c55e" if v >= 0 else "#f97316"
+        parts.append(
+            f"<rect x='{x:.1f}' y='{y:.1f}' width='{bar_w:.1f}' height='{bh:.1f}' fill='{color}'>"
+            f"<title>#{c['cell_idx']}: Δoffset {v:+.2f} mV ({c['old_mv']} -> {c['new_mv']} mV)</title></rect>"
+        )
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def render_bms_diff_html(
+    db: Database,
+    *,
+    vin: Optional[str] = None,
+    older_ts: Optional[float] = None,
+    newer_ts: Optional[float] = None,
+) -> str:
+    """Render a self-contained HTML page comparing two 150-cell snapshots."""
+    diff = compare_cell_snapshots(db, vin=vin, older_ts=older_ts, newer_ts=newer_ts)
+    if not diff.get("has_data"):
+        return (
+            "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
+            "<meta name='referrer' content='no-referrer'>"
+            "<title>XPengMate · 双快照电芯对比</title>"
+            "<style>body{font-family:-apple-system,sans-serif;background:#0b1120;color:#e2e8f0;padding:48px}"
+            ".card{max-width:680px;margin:0 auto;background:#111a2e;border-radius:14px;padding:28px}"
+            "a{color:#38bdf8}</style></head>"
+            "<body><div class='card'><h1>双快照电芯对比</h1>"
+            "<p>至少需要 2 条全量电芯快照才能对比偏移变化。可先运行 <code>xpengmate demo-db</code> 或 <code>xpengmate import-gb32960</code>。</p>"
+            "<p><a href='/'>← 返回总览</a> · <a href='/bms'>电芯体检</a></p>"
+            "</div></body></html>"
+        )
+
+    old_m = diff["older"]
+    new_m = diff["newer"]
+    sel_old = "".join(
+        f"<option value='{s['observed_at']:.0f}'"
+        + (" selected" if abs(s["observed_at"] - old_m["observed_at"]) < 1.0 else "")
+        + f">{html.escape(s['gb_ts'])} (SOC {s['soc_hv']}% · Δ{s['cell_diff_mv']}mV)</option>"
+        for s in diff["available_snapshots"]
+    )
+    sel_new = "".join(
+        f"<option value='{s['observed_at']:.0f}'"
+        + (" selected" if abs(s["observed_at"] - new_m["observed_at"]) < 1.0 else "")
+        + f">{html.escape(s['gb_ts'])} (SOC {s['soc_hv']}% · Δ{s['cell_diff_mv']}mV)</option>"
+        for s in diff["available_snapshots"]
+    )
+    deg_rows = "".join(
+        f"<tr><td>#{c['cell_idx']}</td><td>{c['old_mv']} mV</td><td>{c['new_mv']} mV</td>"
+        f"<td>{c['old_offset_mv']:+.2f} mV</td><td>{c['new_offset_mv']:+.2f} mV</td>"
+        f"<td style='color:#f97316;font-weight:600'>{c['offset_delta_mv']:+.2f} mV</td></tr>"
+        for c in diff["top_degrading_cells"]
+    )
+    imp_rows = "".join(
+        f"<tr><td>#{c['cell_idx']}</td><td>{c['old_mv']} mV</td><td>{c['new_mv']} mV</td>"
+        f"<td>{c['old_offset_mv']:+.2f} mV</td><td>{c['new_offset_mv']:+.2f} mV</td>"
+        f"<td style='color:#22c55e;font-weight:600'>{c['offset_delta_mv']:+.2f} mV</td></tr>"
+        for c in diff["top_improving_cells"]
+    )
+    chart_svg = _svg_offset_delta_bars(diff["per_cell"])
+    dd = diff["cell_diff_delta_mv"]
+    dd_txt = f"{dd:+d} mV" if dd is not None else "—"
+
+    return f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>XPengMate · {diff['cell_count']} 节电芯双快照对比</title>
+<style>
+  body {{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:#0b1120; color:#e2e8f0; margin:0; padding:24px; }}
+  .wrap {{ max-width:1080px; margin:0 auto; }}
+  a {{ color:#38bdf8; text-decoration:none; }}
+  .sub {{ color:#94a3b8; font-size:13px; margin:6px 0 18px; }}
+  .card {{ background:#111a2e; border:1px solid #1e293b; border-radius:14px; padding:18px; margin-bottom:16px; }}
+  .card h2 {{ font-size:15px; margin:0 0 12px; color:#cbd5e1; }}
+  form {{ display:flex; flex-wrap:wrap; gap:10px; align-items:center; }}
+  select, button {{ background:#0b1220; color:#e2e8f0; border:1px solid #334155; border-radius:8px; padding:6px 10px; font-size:13px; }}
+  button {{ background:#0284c7; border-color:#0284c7; cursor:pointer; font-weight:600; }}
+  .kpis {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; margin-bottom:16px; }}
+  .kpi {{ background:#111a2e; border:1px solid #1e293b; border-radius:12px; padding:14px; }}
+  .kpi .lbl {{ color:#94a3b8; font-size:12px; }}
+  .kpi .val {{ font-size:20px; font-weight:700; margin-top:4px; }}
+  .chart {{ width:100%; height:auto; display:block; }}
+  table {{ width:100%; border-collapse:collapse; font-size:13px; }}
+  th, td {{ text-align:left; padding:8px 10px; border-bottom:1px solid #1e293b; }}
+  th {{ color:#94a3b8; }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>{diff['cell_count']} 节电芯双快照偏移对比（均值去偏 ΔmV）</h1>
+  <div class="sub">VIN: {html.escape(diff['vin_masked'])} · 间隔 {diff['elapsed_hours']} 小时 · <a href="/">← 返回总览</a> · <a href="/live">实时驾驶舱</a> · <a href="/bms">电芯体检</a></div>
+
+  <div class="card">
+    <form method="get" action="/bms/diff">
+      <label>基线快照: <select name="older">{sel_old}</select></label>
+      <label>对比快照: <select name="newer">{sel_new}</select></label>
+      <button type="submit">重新对比</button>
+    </form>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi"><div class="lbl">基线快照</div><div class="val">{html.escape(old_m['gb_ts'])}</div><div class="sub">SOC {old_m['soc_hv']}% · 压差 {old_m['cell_diff_mv']} mV</div></div>
+    <div class="kpi"><div class="lbl">对比快照</div><div class="val">{html.escape(new_m['gb_ts'])}</div><div class="sub">SOC {new_m['soc_hv']}% · 压差 {new_m['cell_diff_mv']} mV</div></div>
+    <div class="kpi"><div class="lbl">压差净变化</div><div class="val">{html.escape(dd_txt)}</div><div class="sub">正值=压差扩大 · 负值=趋于均衡</div></div>
+  </div>
+
+  <div class="card">
+    <h2>全量 {diff['cell_count']} 节电芯去偏变化量（绿=相对走强 · 橙=相对走弱）</h2>
+    {chart_svg}
+  </div>
+
+  <div class="card">
+    <h2>相对走弱 Top 10 电芯（Δoffset 最负）</h2>
+    <table><thead><tr><th>电芯</th><th>基线电压</th><th>最新电压</th><th>基线偏移</th><th>最新偏移</th><th>去偏变化</th></tr></thead><tbody>{deg_rows}</tbody></table>
+  </div>
+
+  <div class="card">
+    <h2>相对走强 Top 10 电芯（Δoffset 最正）</h2>
+    <table><thead><tr><th>电芯</th><th>基线电压</th><th>最新电压</th><th>基线偏移</th><th>最新偏移</th><th>去偏变化</th></tr></thead><tbody>{imp_rows}</tbody></table>
+  </div>
+</div>
+</body>
+</html>
+"""
+
+
+def format_bms_report(
+    db: Database,
+    *,
+    vin: Optional[str] = None,
+    fmt: str = "md",
+) -> str:
+    """Format a compact BMS diagnostic scorecard as ``md``, ``text``, or ``json``."""
+    from .analytics_ext import compute_local_bms_health
+
+    vehicles = db.vehicles()
+    target_vin = vin or (str(vehicles[0]["vin"]) if vehicles else None)
+    if not target_vin:
+        payload: Dict[str, Any] = {"ok": False, "reason": "no_vehicle"}
+        if fmt == "json":
+            return json.dumps(payload, ensure_ascii=False, indent=2)
+        return "XPengMate BMS Report: database has no vehicles."
+
+    cell = build_cell_health_summary(db, vin=target_vin)
+    diff = compare_cell_snapshots(db, vin=target_vin)
+    local_h = compute_local_bms_health(db, target_vin).to_dict()
+    local_h["vin"] = _mask_vin(target_vin)
+    bundle = {
+        "ok": True,
+        "vin_masked": _mask_vin(target_vin),
+        "local_bms_health": local_h,
+        "cell_health": cell,
+        "cell_diff": {k: v for k, v in diff.items() if k not in ("per_cell", "available_snapshots")},
+    }
+    if fmt == "json":
+        return json.dumps(bundle, ensure_ascii=False, indent=2, default=str)
+
+    lines: List[str] = []
+    title = f"XPengMate BMS Health Report ({bundle['vin_masked']})"
+    lines.append(f"# {title}" if fmt == "md" else title)
+    if local_h["has_data"]:
+        soh = local_h["latest_soh_nvm"] if local_h["latest_soh_nvm"] is not None else local_h["latest_soh_display"]
+        lines.append(
+            f"- Local BMS Samples: {local_h['sample_count']} | SOH: {soh if soh is not None else 'N/A'}% | "
+            f"12V: {local_h['latest_volt_12v']}V (min {local_h['min_volt_12v']}V, DC-DC cycles={local_h['dcdc_cycles']}, low12V={local_h['low_12v_event_count']})"
+        )
+        lines.append(
+            f"- Insulation: {local_h['latest_insulation_kohm']} kOhm (min {local_h['min_insulation_kohm']}) | "
+            f"T4G RSRP: {local_h['avg_t4g_rsrp']} dBm | GB Alarms: {local_h['gb_alarm_count']}"
+        )
+    else:
+        lines.append("- Local BMS Samples: none")
+
+    if cell.get("has_data"):
+        lat = cell["latest"]
+        ir = cell.get("internal_resistance") or {}
+        therm = cell.get("thermal_analysis") or {}
+        drift = cell.get("cell_drift") or {}
+        lines.append(
+            f"- 150-Cell Grade: {cell['grade']} ({cell['snapshot_count']} snapshots, {cell['first_ts']} .. {cell['latest_ts']})"
+        )
+        lines.append(
+            f"- Latest Spread: {lat['cell_diff_mv']} mV (σ={lat['cell_std_mv']} mV, "
+            f"#{lat['cell_max_idx']}={lat['cell_max_mv']}mV / #{lat['cell_min_idx']}={lat['cell_min_mv']}mV)"
+        )
+        lines.append(
+            f"- Pack DC Internal Resistance: {ir.get('median_mohm')} mOhm ({ir.get('pair_count', 0)} current steps)"
+        )
+        lines.append(
+            f"- Thermal Spread: avg {therm.get('avg_spread_c')}°C / max {therm.get('max_spread_c')}°C"
+        )
+        low_cells = drift.get("lowest_cells") or []
+        if low_cells:
+            top3 = ", ".join(f"#{c['cell_idx']}({c['mean_offset_mv']:+.1f}mV, z={c['z_score']:+.1f})" for c in low_cells[:3])
+            lines.append(f"- Persistent Lowest Cells: {top3}")
+    else:
+        lines.append("- Full-Cell Snapshots: none")
+
+    if diff.get("has_data"):
+        top_deg = diff["top_degrading_cells"][:3]
+        deg_txt = ", ".join(f"#{c['cell_idx']}({c['offset_delta_mv']:+.1f}mV)" for c in top_deg)
+        lines.append(
+            f"- Snapshot Drift ({diff['elapsed_hours']}h): spread Δ={diff['cell_diff_delta_mv']} mV | top negative drift: {deg_txt}"
+        )
+    return "\n".join(lines) + "\n"

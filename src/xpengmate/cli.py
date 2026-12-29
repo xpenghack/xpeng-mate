@@ -339,6 +339,21 @@ def build_parser() -> argparse.ArgumentParser:
     gb.add_argument("--report", default=None,
                     help="optional path to write a self-contained HTML 150-cell health report")
 
+    br = add("bms-report",
+             "print a compact BMS & 150-cell health scorecard (md/text/json)")
+    br.add_argument("--vin", default=None, help="restrict to one VIN")
+    br.add_argument("--format", dest="fmt", choices=("md", "text", "json"), default="md",
+                    help="output format (default: md)")
+
+    dm = add("demo-db",
+             "generate a deterministic synthetic SQLite demo database (no credentials needed)")
+    dm.add_argument("--out", default=None,
+                    help="output SQLite DB path (defaults to --db)")
+    dm.add_argument("--days", type=int, default=30,
+                    help="number of synthetic days to generate (default: 30)")
+    dm.add_argument("--seed", type=int, default=20261229,
+                    help="deterministic RNG seed (default: 20261229)")
+
     sp = add("sync-pg", "idempotently sync SQLite telemetry into PostgreSQL "
                         "for Grafana dashboards")
     sp.add_argument("--tables", default=None,
@@ -412,6 +427,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="view theme override (default: xpeng-cockpit or xpeng-eva; pass '' to inherit global HA theme)")
     hd.add_argument("--with-eva-tab", action="store_true", default=False,
                     help="append an optional EVA / NERV CRT tab to the teslamate dashboard")
+    hd.add_argument("--with-bms-tab", action="store_true", default=False,
+                    help="append a dedicated BMS 150-cell & T4G telemetry tab")
     hd.add_argument("--raw", action="store_true", default=False,
                     help="emit raw Lovelace config without .storage envelope")
     hd.add_argument("--out", default=None, help="write JSON to path instead of stdout")
@@ -1651,6 +1668,33 @@ def cmd_import_gb32960(args) -> int:
     return 0
 
 
+def cmd_bms_report(args) -> int:
+    """Print a compact BMS & 150-cell diagnostic scorecard."""
+    from .gb32960 import format_bms_report
+
+    db_path = Path(args.db)
+    if not db_path.exists():
+        print(f"error: database not found: {db_path}", file=sys.stderr)
+        return 2
+    db = Database(db_path, read_only=True)
+    try:
+        out = format_bms_report(db, vin=args.vin, fmt=args.fmt)
+    finally:
+        db.close()
+    sys.stdout.write(out)
+    return 0
+
+
+def cmd_demo_db(args) -> int:
+    """Generate a synthetic telemetry SQLite database for zero-credential demos."""
+    from .demo_data import generate_demo_db
+
+    target = Path(args.out or args.db)
+    res = generate_demo_db(target, days=int(args.days), seed=int(args.seed))
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_sync_pg(args) -> int:
     """Sync SQLite telemetry tables into PostgreSQL for Grafana dashboards."""
     from . import pg_sync
@@ -1874,6 +1918,7 @@ def cmd_ha_dashboard(args) -> int:
         style=args.style,
         theme=args.theme,
         include_eva_view=bool(args.with_eva_tab),
+        include_bms_view=bool(getattr(args, "with_bms_tab", False)),
         storage_envelope=not args.raw,
     )
     text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
@@ -1901,6 +1946,8 @@ COMMANDS = {
     "html": cmd_html,
     "serve": cmd_serve,
     "import-gb32960": cmd_import_gb32960,
+    "bms-report": cmd_bms_report,
+    "demo-db": cmd_demo_db,
     "sync-pg": cmd_sync_pg,
     "geofence": cmd_geofence,
     "login": cmd_login,

@@ -24,7 +24,7 @@ FROM python:3.12-slim
 
 LABEL org.opencontainers.image.title="XPengMate" \
       org.opencontainers.image.description="TeslaMate-style local telemetry collector for XPeng vehicles" \
-      org.opencontainers.image.source="https://github.com/comicchang/xpeng-mate" \
+      org.opencontainers.image.source="https://github.com/xpenghack/xpeng-mate" \
       org.opencontainers.image.licenses="MIT"
 
 ENV PYTHONUNBUFFERED=1 \

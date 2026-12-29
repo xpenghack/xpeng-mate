@@ -1260,6 +1260,76 @@ def _build_eva_overview_view(
     return view
 
 
+def _build_bms_view(
+    e: dict[str, str],
+    *,
+    theme: str | None = None,
+) -> dict[str, Any]:
+    """Build dedicated BMS 150-cell, 12V DC-DC & T4G telemetry view."""
+    view: dict[str, Any] = {
+        "title": "BMS 电芯",
+        "path": "bms",
+        "icon": "mdi:battery-heart-variant",
+        "type": "sections",
+        "max_columns": 2,
+        "sections": [
+            {
+                "type": "grid",
+                "cards": [
+                    {
+                        "type": "entities",
+                        "title": "高压 BMS 与 T4G 状态",
+                        "show_header_toggle": False,
+                        "entities": [
+                            {"entity": e["pack_voltage"], "secondary_info": "last-updated"},
+                            {"entity": e["pack_current"], "secondary_info": "last-updated"},
+                            {"entity": e["pack_power"], "secondary_info": "last-updated"},
+                            {"entity": e["cell_voltage_diff"], "secondary_info": "last-updated"},
+                            {"entity": e["battery_temp_max"], "secondary_info": "last-updated"},
+                            {"entity": e["insulation_resistance"], "secondary_info": "last-updated"},
+                            {"entity": e["motor_temperature"], "secondary_info": "last-updated"},
+                            {"entity": e["dcdc_active"], "secondary_info": "last-updated"},
+                            {"entity": e["cdcu_awake"], "secondary_info": "last-updated"},
+                            {"entity": e["gb_alarm"], "secondary_info": "last-updated"},
+                            {"entity": e["t4g_rsrp"], "secondary_info": "last-updated"},
+                            {"entity": e["t4g_temperature"], "secondary_info": "last-updated"},
+                        ],
+                    }
+                ],
+            },
+            {
+                "type": "grid",
+                "cards": [
+                    {
+                        "type": "history-graph",
+                        "title": "24h 电芯压差 / 电池温极值 / 绝缘",
+                        "hours_to_show": 24,
+                        "entities": [
+                            e["cell_voltage_diff"],
+                            e["battery_temp_max"],
+                            e["insulation_resistance"],
+                        ],
+                    },
+                    {
+                        "type": "history-graph",
+                        "title": "24h 高压功率 / DC-DC / T4G 信号",
+                        "hours_to_show": 24,
+                        "entities": [
+                            e["pack_voltage"],
+                            e["pack_power"],
+                            e["t4g_rsrp"],
+                            e["t4g_temperature"],
+                        ],
+                    },
+                ],
+            },
+        ],
+    }
+    if theme:
+        view["theme"] = theme
+    return view
+
+
 def build_lovelace_dashboard(
     *,
     title: str = DEFAULT_TITLE,
@@ -1268,6 +1338,7 @@ def build_lovelace_dashboard(
     style: str = DEFAULT_STYLE,
     theme: str | None = None,
     include_eva_view: bool = False,
+    include_bms_view: bool = False,
     storage_envelope: bool = True,
 ) -> dict[str, Any]:
     """Build the XPengMate Lovelace dashboard configuration.
@@ -1341,6 +1412,9 @@ def build_lovelace_dashboard(
         _build_controls_view(e, theme=resolved_theme),
         _build_diagnostics_view(e, entity_prefix, theme=resolved_theme),
     ]
+
+    if include_bms_view:
+        views.append(_build_bms_view(e, theme=resolved_theme))
 
     if include_eva_view and resolved_style != "eva":
         views.append(

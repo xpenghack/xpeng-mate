@@ -4,9 +4,9 @@
   "codeowners": ["@comicchang"],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/comicchang/xpeng-mate",
+  "documentation": "https://github.com/xpenghack/xpeng-mate",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/comicchang/xpeng-mate/issues",
+  "issue_tracker": "https://github.com/xpenghack/xpeng-mate/issues",
   "requirements": [],
-  "version": "0.6.0"
+  "version": "0.7.0"
 }

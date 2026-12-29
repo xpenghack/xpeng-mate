@@ -870,7 +870,144 @@ def compute_local_bms_health(
 
 
 # ---------------------------------------------------------------------------
-# 6. Combined TeslaMate Summary
+# 6. Temperature–Range Efficiency Matrix & Fast-Charge Power Curve Profile
+# ---------------------------------------------------------------------------
+
+
+def _extract_cabin_temp(raw_json: Optional[str]) -> Optional[float]:
+    raw = _load_json(raw_json)
+    if not raw:
+        return None
+    instant = raw.get("instant")
+    hvac = instant.get("hvac") if isinstance(instant, dict) else None
+    candidates = (
+        hvac.get("hvac_inner_temp_float") if isinstance(hvac, dict) else None,
+        raw.get("cabin_temperature"),
+        raw.get("temp_max_c"),
+    )
+    for item in candidates:
+        val = _num(item)
+        if val is not None and -40.0 <= val <= 80.0:
+            return val
+    return None
+
+
+def compute_temp_range_efficiency(
+    db: Database,
+    vin: str,
+    *,
+    min_soc: float = 30.0,
+) -> Dict[str, Any]:
+    """Group implied 100% range by cabin/ambient temperature bands."""
+    rows = db.aggregate(
+        "SELECT battery_soc, available_distance, raw_json "
+        "FROM vehicle_states "
+        "WHERE vin = ? AND battery_soc >= ? AND available_distance > 0",
+        (vin, min_soc),
+    ).fetchall()
+
+    band_defs = (
+        ("<0°C", -100.0, 0.0),
+        ("0-10°C", 0.0, 10.0),
+        ("10-20°C", 10.0, 20.0),
+        ("20-30°C", 20.0, 30.0),
+        (">=30°C", 30.0, 100.0),
+    )
+    buckets: Dict[str, List[float]] = {label: [] for label, _, _ in band_defs}
+    for row in rows:
+        soc = _num(row["battery_soc"])
+        avail = _num(row["available_distance"])
+        temp = _extract_cabin_temp(row["raw_json"])
+        if soc is None or soc < min_soc or avail is None or avail <= 0 or temp is None:
+            continue
+        proj = avail / (soc / 100.0)
+        if not math.isfinite(proj) or proj <= 0:
+            continue
+        for label, lo, hi in band_defs:
+            if lo <= temp < hi:
+                buckets[label].append(proj)
+                break
+
+    medians = {
+        label: round(float(statistics.median(vals)), 1)
+        for label, vals in buckets.items()
+        if vals
+    }
+    baseline = medians.get("20-30°C") or (max(medians.values()) if medians else None)
+    bands_out: List[Dict[str, Any]] = []
+    for label, _, _ in band_defs:
+        vals = buckets[label]
+        if not vals:
+            continue
+        med = medians[label]
+        retention = round((med / baseline) * 100.0, 1) if baseline and baseline > 0 else None
+        bands_out.append(
+            {
+                "band": label,
+                "samples": len(vals),
+                "median_full_range_km": med,
+                "retention_vs_mild_pct": retention,
+            }
+        )
+    return {
+        "vin": vin,
+        "baseline_full_range_km": baseline,
+        "bands": bands_out,
+    }
+
+
+def compute_charge_curve_profile(db: Database, vin: str) -> Dict[str, Any]:
+    """Bucket ``charging_samples`` power by 10% SOC bands (0-100%)."""
+    rows = db.aggregate(
+        "SELECT soc, power, voltage, current "
+        "FROM charging_samples "
+        "WHERE vin = ? AND soc IS NOT NULL AND power IS NOT NULL AND power > 0",
+        (vin,),
+    ).fetchall()
+
+    buckets: Dict[int, List[float]] = {}
+    for row in rows:
+        soc = _num(row["soc"])
+        power = _num(row["power"])
+        if soc is None or power is None or not (0.0 <= soc <= 100.0) or power <= 0:
+            continue
+        band = min(90, int(soc // 10) * 10)
+        buckets.setdefault(band, []).append(power)
+
+    bands_out: List[Dict[str, Any]] = []
+    fast_band_powers: List[float] = []
+    for band in sorted(buckets):
+        vals = buckets[band]
+        med = round(float(statistics.median(vals)), 2)
+        peak = round(max(vals), 2)
+        if 10 <= band <= 70:
+            fast_band_powers.extend(vals)
+        bands_out.append(
+            {
+                "soc_band": f"{band}-{band + 10}%",
+                "soc_band_start": band,
+                "samples": len(vals),
+                "median_power": med,
+                "peak_power": peak,
+            }
+        )
+    return {
+        "vin": vin,
+        "total_samples": sum(len(v) for v in buckets.values()),
+        "avg_10_to_80_power": (
+            round(sum(fast_band_powers) / len(fast_band_powers), 2)
+            if fast_band_powers
+            else None
+        ),
+        "peak_power": (
+            round(max(max(v) for v in buckets.values()), 2) if buckets else None
+        ),
+        "bands": bands_out,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 7. Combined TeslaMate Summary
 # ---------------------------------------------------------------------------
 
 
@@ -890,6 +1027,8 @@ def build_teslamate_summary(
             db, vin, default_rate=default_rate
         ).to_dict(),
         "local_bms_health": compute_local_bms_health(db, vin).to_dict(),
+        "temp_range_efficiency": compute_temp_range_efficiency(db, vin),
+        "charge_curve_profile": compute_charge_curve_profile(db, vin),
     }
 
 
@@ -904,7 +1043,9 @@ __all__ = [
     "build_teslamate_summary",
     "compute_battery_degradation",
     "compute_charge_costs",
+    "compute_charge_curve_profile",
     "compute_local_bms_health",
     "compute_monthly_mileage",
+    "compute_temp_range_efficiency",
     "compute_vampire_drain",
 ]

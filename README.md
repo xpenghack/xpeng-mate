@@ -7,9 +7,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/comicchang/xpeng-mate/actions/workflows/ci.yml"><img src="https://github.com/comicchang/xpeng-mate/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
-  <a href="https://github.com/comicchang/xpeng-mate/actions/workflows/hacs.yml"><img src="https://github.com/comicchang/xpeng-mate/actions/workflows/hacs.yml/badge.svg" alt="HACS & hassfest"/></a>
-  <a href="https://github.com/comicchang/xpeng-mate/releases"><img src="https://img.shields.io/github/v/release/comicchang/xpeng-mate?include_prereleases" alt="Release"/></a>
+  <a href="https://github.com/xpenghack/xpeng-mate/actions/workflows/ci.yml"><img src="https://github.com/xpenghack/xpeng-mate/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
+  <a href="https://github.com/xpenghack/xpeng-mate/actions/workflows/hacs.yml"><img src="https://github.com/xpenghack/xpeng-mate/actions/workflows/hacs.yml/badge.svg" alt="HACS & hassfest"/></a>
+  <a href="https://github.com/xpenghack/xpeng-mate/releases"><img src="https://img.shields.io/github/v/release/xpenghack/xpeng-mate?include_prereleases" alt="Release"/></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"/></a>
   <img src="https://img.shields.io/badge/Python-3.9%2B-3776ab.svg" alt="Python 3.9+"/>
   <img src="https://img.shields.io/badge/Home%20Assistant-HACS-41bdf5.svg" alt="Home Assistant HACS"/>
@@ -263,8 +263,10 @@ XPENG_PG_DSN='postgresql://<user>:<pass>@<host>:5432/xpengmate' \
 | `collect` | 执行一轮完整采集（状态 + 充电 + 行程 + 可选能耗） | 是 | 是 |
 | `daemon` | 循环采集；支持 `--interval`、`--sampler-interval`、`--auto-refresh`、`--geofence-file`、`--geofence-coord-system`、`--prune-days`、`--mqtt-*` | 是 | 是 |
 | `html` | 生成单文件自包含 HTML 报表（内联 SVG：胎压趋势 / 充电曲线 / 离线行程轨迹） | 否 | 否 |
-| `serve` | 启动内置零依赖 Web 看板（`/`、`/bms`、`/api/status`、`/api/bms`、`/healthz` 及鉴权 `POST /api/ingest/local`，支持 `--redact`） | 否 | 否 |
+| `serve` | 启动内置零依赖 Web 看板（`/`、`/live` 实时驾驶舱、`/bms`、`/bms/diff` 双快照电芯对比、`/api/status`、`/api/bms`、`/api/trips`、`/healthz` 及鉴权 `POST /api/ingest/local`） | 否 | 否 |
 | `import-gb32960` | 离线导入车端明文 GB/T 32960 `gb.txt` 帧（150 节电芯电压 + 36 温度探头），可选输出自包含 HTML 体检报告 | 否 | 否 |
+| `bms-report` | 输出紧凑 BMS 与 150 节电芯体检评分卡（`--format md\|text\|json`），适配周报/告警集成 | 否 | 否 |
+| `demo-db` | 零凭据生成 30 天确定性脱敏演示数据库（覆盖行程、800V 充电曲线、胎压、12V 补电与 150 电芯快照） | 否 | 否 |
 | `sync-pg` | 将本地 SQLite 幂等同步至 PostgreSQL 供 Grafana 查询（支持 `--dry-run`） | 否* | 否 |
 | `geofence` | 管理本地 `0600` 地理围栏 JSON（`list` / `add` / `remove`，支持 `--coord-system gcj02` 自动转 WGS84） | 否 | 否 |
 | `login` | 输出三步短信 + 滑块登录协议指引与免验证码备份导入推荐 | 否 | 否 |
@@ -291,7 +293,7 @@ XPENG_PG_DSN='postgresql://<user>:<pass>@<host>:5432/xpengmate' \
 
 **方式 A：通过 HACS 安装（推荐）**
 1. 打开 Home Assistant → **HACS** → 右上角 **⋮** → **Custom repositories（自定义存储库）**。
-2. 填入仓库地址 `https://github.com/comicchang/xpeng-mate`，类别选择 **Integration**，点击添加。
+2. 填入仓库地址 `https://github.com/xpenghack/xpeng-mate`，类别选择 **Integration**，点击添加。
 3. 搜索并安装 **XPengMate**，重启 Home Assistant。
 4. 前往 **设置 → 设备与服务 → 添加集成**，搜索 `XPengMate`。
 
@@ -311,7 +313,7 @@ XPENG_PG_DSN='postgresql://<user>:<pass>@<host>:5432/xpengmate' \
 - **二元传感器（10 个）**：车门锁（`is_locked`）、充电中（`is_charging`）、已插枪（`is_plugged_in`）、后备箱（`trunk_open`）、车门（`doors_open`）、车窗（`windows_open`）、哨兵模式（`sentry_mode`）、8155 座舱唤醒（`cdcu_awake`）、12V DC-DC 活跃（`dcdc_active`）与国标告警（`gb32960_alarm`）。
 - **控制实体（3 个）**：门锁（`lock.door_lock`）、空调（`climate.air_conditioning`，16–32 °C 步进 0.5）、充电开关（`switch.charging`）。
 - **控车服务（8 个）**：`find_vehicle`、`whistle`、`double_flash`、`open_trunk`、`close_trunk`、`start_vehicle`、`start_charging`、`stop_charging`。
-- **配套前端面板、双主题与 BMS 告警包**：运行 `xpengmate ha-dashboard --out lovelace.xpeng-mate`（可附加 `--with-eva-tab` 或 `--style eva`）即可一键生成全 36 实体的 Lovelace 驾驶舱配置；内置深/浅双模 `xpeng-cockpit` 与可选 NERV CRT 风格 `xpeng-eva` 主题（位于 `homeassistant/themes/`），并提供即用型 [homeassistant/packages/xpeng_mate_bms_alerts.yaml](homeassistant/packages/xpeng_mate_bms_alerts.yaml) 告警包模板。
+- **配套前端面板、双主题、诊断导出与 BMS 告警包**：运行 `xpengmate ha-dashboard --out lovelace.xpeng-mate`（可附加 `--with-bms-tab`、`--with-eva-tab` 或 `--style eva`）即可一键生成全 36 实体的 Lovelace 驾驶舱配置；内置 `diagnostics.py` 官方脱敏排障导出、深/浅双模 `xpeng-cockpit` 与可选 NERV CRT 风格 `xpeng-eva` 主题（位于 `homeassistant/themes/`），并提供即用型 [homeassistant/packages/xpeng_mate_bms_alerts.yaml](homeassistant/packages/xpeng_mate_bms_alerts.yaml) 告警包模板。
 
 ### Home Assistant 界面示意图（已脱敏）
 

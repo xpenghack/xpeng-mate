@@ -1385,7 +1385,7 @@ class TestConnectionBoundaryIsDeclared(unittest.TestCase):
                  "mqtt_reconnect.py", "vehicle_models.py", "server.py",
                  "pg_sync.py", "cloud_live.py", "live_sessions.py",
                  "analytics_ext.py", "ha_dashboard.py", "local_ingest.py",
-                 "gb32960.py")
+                 "gb32960.py", "demo_data.py", "live_ui.py")
 
     #: The module that declares ``Database._conn``, and so the only one allowed
     #: to touch it. Everything else goes through the hatch.

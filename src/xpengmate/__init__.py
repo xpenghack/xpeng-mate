@@ -23,7 +23,7 @@ implemented. Credentials are read from files the user already controls and are
 never logged.
 """
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 PROVENANCE = {
     "signing.hmac": "HMAC-SHA256 hex lowercase — Android SignUtils.sign "

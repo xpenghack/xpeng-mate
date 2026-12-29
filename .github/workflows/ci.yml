@@ -30,6 +30,11 @@ jobs:
           enable-cache: true
       - name: Core tests
         run: uv run --with pytest --with cryptography python -m pytest tests -q -p no:cacheprovider
+      - name: Demo DB & BMS report smoke
+        run: |
+          uv run python -m xpengmate demo-db --out /tmp/ci-demo.db --days 10
+          uv run python -m xpengmate --db /tmp/ci-demo.db bms-report --format json > /dev/null
+          rm -f /tmp/ci-demo.db /tmp/ci-demo.db-shm /tmp/ci-demo.db-wal
 
   ha:
     name: Home Assistant integration
