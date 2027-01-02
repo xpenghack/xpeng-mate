@@ -493,6 +493,8 @@ class TestSqliteBridgeTransportDeep(unittest.TestCase):
                         "temp_max_c": 31.5,
                         "temp_min_c": 27.0,
                         "insulation_kohm": 19200,
+                        "volt_12v": 13.9,
+                        "soc_12v": 100,
                         "raw": {
                             "gb_ts": "2026-12-29 09:30:00",
                             "gb_stale": False,
@@ -503,6 +505,13 @@ class TestSqliteBridgeTransportDeep(unittest.TestCase):
                             "dcdc_on": True,
                             "charging": True,
                             "cdcu_awake": True,
+                            "volt_12v": 13.9,
+                            "soc_12v": 100,
+                            "curr_12v": 0.2,
+                            "dcdc_out_v": 14.0,
+                            "dcdc_out_a": 12,
+                            "ebs_error": False,
+                            "dcdc_error": False,
                             "motor_temp_c": 36.0,
                             "motor_ctrl_temp_c": 33.5,
                             "t4g_rsrp": -84,
@@ -563,11 +572,11 @@ class TestSqliteBridgeTransportDeep(unittest.TestCase):
                         )
                     )
 
-                self.assertEqual(len(collected), 36)
+                self.assertEqual(len(collected), 39)
                 unique_ids = [e._attr_unique_id for e in collected]
                 self.assertEqual(len(unique_ids), len(set(unique_ids)))
 
-                # Verify every single one of the 36 entities has a populated value
+                # Verify every single one of the 39 entities has a populated value
                 for ent in collected:
                     cls_name = type(ent).__name__
                     if hasattr(ent, "native_value"):

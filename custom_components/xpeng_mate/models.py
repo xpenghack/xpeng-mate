@@ -82,6 +82,13 @@ class VehicleStatus:
     t4g_rmnet5_kb: int | None = None
     cdcu_awake: bool | None = None
     dcdc_active: bool | None = None
+    battery_12v_voltage: float | None = None
+    battery_12v_soc: int | None = None
+    battery_12v_current: float | None = None
+    dcdc_out_v: float | None = None
+    dcdc_out_a: int | None = None
+    ebs_error: bool | None = None
+    dcdc_error: bool | None = None
     gb_alarm: bool | None = None
     gb_alarm_level: int | None = None
     gb_alarm_flags: int | None = None

@@ -51,6 +51,10 @@ EXPECTED_ENTITIES_TEMPLATE = (
     "binary_sensor.{p}_cockpit_8155_awake",
     "binary_sensor.{p}_12v_dc_dc_active",
     "binary_sensor.{p}_gb32960_alarm",
+    # 12V EBS 3
+    "sensor.{p}_12v_battery_voltage",
+    "sensor.{p}_12v_battery_soc",
+    "sensor.{p}_12v_battery_current",
 )
 
 
@@ -127,19 +131,19 @@ def test_all_23_entities_referenced_with_prefix(prefix: str) -> None:
     config = build_lovelace_dashboard(entity_prefix=prefix, storage_envelope=False)
     serialized = json.dumps(config, ensure_ascii=False)
     expected = [tpl.format(p=prefix) for tpl in EXPECTED_ENTITIES_TEMPLATE]
-    assert len(expected) == 36
+    assert len(expected) == 39
 
     for entity_id in expected:
         assert entity_id in serialized, f"missing entity in dashboard: {entity_id}"
 
-    # Verify diagnostics entities card lists all 36 entities with secondary_info
+    # Verify diagnostics entities card lists all 39 entities with secondary_info
     diagnostics = config["views"][2]
     entities_cards = [
         c for c in _walk_cards(diagnostics) if c["type"] == "entities"
     ]
     assert len(entities_cards) == 1
     rows = entities_cards[0]["entities"]
-    assert len(rows) == 36
+    assert len(rows) == 39
     assert [r["entity"] for r in rows] == expected
     assert all(r["secondary_info"] == "last-updated" for r in rows)
 

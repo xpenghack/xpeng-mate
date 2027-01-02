@@ -127,6 +127,15 @@
       },
       "t4g_temperature": {
         "name": "T4G module temperature"
+      },
+      "battery_12v_voltage": {
+        "name": "12V battery voltage"
+      },
+      "battery_12v_soc": {
+        "name": "12V battery SOC"
+      },
+      "battery_12v_current": {
+        "name": "12V battery current"
       }
     }
   },

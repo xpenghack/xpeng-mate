@@ -109,6 +109,10 @@ def _entities(prefix: str) -> dict[str, str]:
         "cdcu_awake": f"binary_sensor.{p}_cockpit_8155_awake",
         "dcdc_active": f"binary_sensor.{p}_12v_dc_dc_active",
         "gb_alarm": f"binary_sensor.{p}_gb32960_alarm",
+        # 12V EBS auxiliary battery (passive ICAN 0x24a / DoIP) (3)
+        "battery_12v_voltage": f"sensor.{p}_12v_battery_voltage",
+        "battery_12v_soc": f"sensor.{p}_12v_battery_soc",
+        "battery_12v_current": f"sensor.{p}_12v_battery_current",
     }
 
 
@@ -558,6 +562,9 @@ def _build_overview_right_section(e: dict[str, str]) -> dict[str, Any]:
                     {"entity": e["insulation_resistance"], "name": "绝缘电阻"},
                     {"entity": e["motor_temperature"], "name": "电机温度"},
                     {"entity": e["dcdc_active"], "name": "12V 补电 (DC-DC)"},
+                    {"entity": e["battery_12v_voltage"], "name": "12V 小电瓶电压"},
+                    {"entity": e["battery_12v_soc"], "name": "12V 小电瓶电量"},
+                    {"entity": e["battery_12v_current"], "name": "12V 小电瓶电流"},
                     {"entity": e["cdcu_awake"], "name": "座舱唤醒 (8155)"},
                     {"entity": e["t4g_rsrp"], "name": "T4G 信号 RSRP"},
                     {"entity": e["t4g_temperature"], "name": "T4G 模组温度"},

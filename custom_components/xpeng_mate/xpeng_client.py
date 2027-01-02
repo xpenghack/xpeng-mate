@@ -471,6 +471,13 @@ class XPengClient:
         vs.t4g_rmnet5_kb = _num_field("t4g_rmnet5_kb", _nonneg_int)
         vs.cdcu_awake = _bool_any(data.get("cdcu_awake")) if "cdcu_awake" in data else None
         vs.dcdc_active = _bool_any(data.get("dcdc_active")) if "dcdc_active" in data else None
+        vs.battery_12v_voltage = _num_field("battery_12v_voltage", _nonneg_float)
+        vs.battery_12v_soc = _num_field("battery_12v_soc", _nonneg_int)
+        vs.battery_12v_current = _num_field("battery_12v_current", _signed_float)
+        vs.dcdc_out_v = _num_field("dcdc_out_v", _nonneg_float)
+        vs.dcdc_out_a = _num_field("dcdc_out_a", _nonneg_int)
+        vs.ebs_error = _bool_any(data.get("ebs_error")) if "ebs_error" in data else None
+        vs.dcdc_error = _bool_any(data.get("dcdc_error")) if "dcdc_error" in data else None
         vs.gb_alarm = _bool_any(data.get("gb_alarm")) if "gb_alarm" in data else None
         vs.gb_alarm_level = _num_field("gb_alarm_level", _nonneg_int)
         vs.gb_alarm_flags = _num_field("gb_alarm_flags", _nonneg_int)

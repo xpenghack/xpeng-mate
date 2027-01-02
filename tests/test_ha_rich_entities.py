@@ -576,9 +576,33 @@ class TestRichHAEntities(unittest.TestCase):
         asyncio.run(self.bs_mod.async_setup_entry(hass, entry, binaries.extend))
         asyncio.run(self.dt_mod.async_setup_entry(hass, entry, trackers.extend))
 
-        self.assertEqual(len(sensors), 22)
+        self.assertEqual(len(sensors), 25)
         self.assertEqual(len(binaries), 10)
         self.assertEqual(len(trackers), 1)
+
+        # Verify 12V EBS sensors expose voltage, SOC, current & attributes cleanly
+        v12_status = self.models_mod.VehicleStatus(
+            battery_12v_voltage=13.9,
+            battery_12v_soc=100,
+            battery_12v_current=0.1,
+            dcdc_out_v=14.0,
+            dcdc_out_a=11,
+            ebs_error=False,
+            dcdc_error=False,
+            gb_stale=False,
+            gb_ts="2027-01-02 22:00:00",
+        )
+        v12_coord = types.SimpleNamespace(data=v12_status)
+        s_v12 = self.sensor_mod.XPengBattery12vVoltageSensor(v12_coord, entry)
+        s_soc12 = self.sensor_mod.XPengBattery12vSocSensor(v12_coord, entry)
+        s_i12 = self.sensor_mod.XPengBattery12vCurrentSensor(v12_coord, entry)
+        self.assertEqual(s_v12.native_value, 13.9)
+        self.assertEqual(s_v12.extra_state_attributes["dcdc_out_v"], 14.0)
+        self.assertEqual(s_v12.extra_state_attributes["dcdc_out_a"], 11)
+        self.assertIs(s_v12.extra_state_attributes["ebs_error"], False)
+        self.assertEqual(s_soc12.native_value, 100)
+        self.assertEqual(s_i12.native_value, 0.1)
+        self.assertIs(s_i12.extra_state_attributes["stale_zeroed"], False)
 
     def test_climate_remains_compatible(self):
         entry = _FakeEntry()

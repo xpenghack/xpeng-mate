@@ -359,6 +359,35 @@ def _merge_local_bms(
     dcdc_on = _bool_any(raw.get("dcdc_on"))
     t4g_charging = _bool_any(raw.get("charging"))
 
+    # 12V EBS (ICAN 0x24a) & DC-DC output (ECAN 0x1cd)
+    volt_12v = _nonneg_float(bms["volt_12v"]) if "volt_12v" in keys else None
+    if volt_12v is None:
+        volt_12v = _nonneg_float(raw.get("volt_12v"))
+    if volt_12v is not None and 5.0 <= volt_12v <= 18.0:
+        out["battery_12v_voltage"] = round(volt_12v, 2)
+
+    soc_12v = _nonneg_int(bms["soc_12v"]) if "soc_12v" in keys else None
+    if soc_12v is None:
+        soc_12v = _nonneg_int(raw.get("soc_12v"))
+    if soc_12v is not None and 0 <= soc_12v <= 100:
+        out["battery_12v_soc"] = soc_12v
+
+    curr_12v = _signed_float(raw.get("curr_12v"))
+    if curr_12v is not None and not (-250.0 <= curr_12v <= 250.0):
+        curr_12v = None
+    dcdc_out_v = _nonneg_float(raw.get("dcdc_out_v"))
+    if dcdc_out_v is not None and dcdc_out_v > 20.0:
+        dcdc_out_v = None
+    dcdc_out_a = _nonneg_int(raw.get("dcdc_out_a"))
+    if dcdc_out_a is not None and dcdc_out_a > 254:
+        dcdc_out_a = None
+    ebs_error = _bool_any(raw.get("ebs_error"))
+    if ebs_error is not None:
+        out["ebs_error"] = ebs_error
+    dcdc_error = _bool_any(raw.get("dcdc_error"))
+    if dcdc_error is not None:
+        out["dcdc_error"] = dcdc_error
+
     if is_stale:
         if pack_i is not None or pack_v is not None:
             out["pack_current"] = 0.0
@@ -367,6 +396,12 @@ def _merge_local_bms(
             out["vehicle_speed_kmh"] = 0.0
         if dcdc_on is not None or pack_v is not None:
             out["dcdc_active"] = False
+        if curr_12v is not None:
+            out["battery_12v_current"] = 0.0
+        if dcdc_out_v is not None:
+            out["dcdc_out_v"] = 0.0
+        if dcdc_out_a is not None:
+            out["dcdc_out_a"] = 0
         state_obs = _nonneg_float(out.get("observed_at"))
         state_fresh_charging = (
             out.get("chargeStatus") == 1
@@ -395,6 +430,12 @@ def _merge_local_bms(
             out["vehicle_speed_kmh"] = round(speed_kmh, 1)
         if dcdc_on is not None:
             out["dcdc_active"] = dcdc_on
+        if curr_12v is not None:
+            out["battery_12v_current"] = round(curr_12v, 1)
+        if dcdc_out_v is not None:
+            out["dcdc_out_v"] = round(dcdc_out_v, 1)
+        if dcdc_out_a is not None:
+            out["dcdc_out_a"] = dcdc_out_a
         if t4g_charging is True and pack_kw is not None:
             out["charge_power_kw"] = round(abs(pack_kw), 2)
             if pack_v is not None:

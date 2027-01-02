@@ -74,6 +74,9 @@ async def async_setup_entry(
             XPengMotorTemperatureSensor(coordinator, entry),
             XPengT4gRsrpSensor(coordinator, entry),
             XPengT4gTemperatureSensor(coordinator, entry),
+            XPengBattery12vVoltageSensor(coordinator, entry),
+            XPengBattery12vSocSensor(coordinator, entry),
+            XPengBattery12vCurrentSensor(coordinator, entry),
         ]
     )
 
@@ -570,4 +573,93 @@ class XPengT4gTemperatureSensor(XPengBaseSensor):
             attrs["mem_avail_kb"] = self.data.t4g_mem_avail_kb
         if self.data.t4g_rmnet5_kb is not None:
             attrs["rmnet5_kb"] = self.data.t4g_rmnet5_kb
+        return attrs
+
+
+class XPengBattery12vVoltageSensor(XPengBaseSensor):
+    """12V auxiliary battery voltage (from passive ICAN 0x24a / DoIP EBS)."""
+
+    _attr_device_class = getattr(SensorDeviceClass, "VOLTAGE", None)
+    _attr_native_unit_of_measurement = (
+        UnitOfElectricPotential.VOLT if UnitOfElectricPotential is not None else "V"
+    )
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:car-battery"
+
+    def __init__(self, coordinator: Any, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "battery_12v_voltage")
+
+    @property
+    def native_value(self) -> float | None:
+        return self.data.battery_12v_voltage
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs: dict[str, Any] = {}
+        if self.data.dcdc_out_v is not None:
+            attrs["dcdc_out_v"] = self.data.dcdc_out_v
+        if self.data.dcdc_out_a is not None:
+            attrs["dcdc_out_a"] = self.data.dcdc_out_a
+        if self.data.ebs_error is not None:
+            attrs["ebs_error"] = self.data.ebs_error
+        if self.data.dcdc_error is not None:
+            attrs["dcdc_error"] = self.data.dcdc_error
+        if self.data.gb_ts:
+            attrs["gb_ts"] = self.data.gb_ts
+        return attrs
+
+
+class XPengBattery12vSocSensor(XPengBaseSensor):
+    """12V auxiliary battery state of charge (EBS SOC, 0-100%)."""
+
+    _attr_device_class = SensorDeviceClass.BATTERY
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:car-battery"
+
+    def __init__(self, coordinator: Any, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "battery_12v_soc")
+
+    @property
+    def native_value(self) -> int | None:
+        return self.data.battery_12v_soc
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs: dict[str, Any] = {}
+        if self.data.ebs_error is not None:
+            attrs["ebs_error"] = self.data.ebs_error
+        if self.data.gb_ts:
+            attrs["gb_ts"] = self.data.gb_ts
+        return attrs
+
+
+class XPengBattery12vCurrentSensor(XPengBaseSensor):
+    """12V auxiliary battery current (auto-zeroed after 2 min stale)."""
+
+    _attr_device_class = getattr(SensorDeviceClass, "CURRENT", None)
+    _attr_native_unit_of_measurement = (
+        UnitOfElectricCurrent.AMPERE if UnitOfElectricCurrent is not None else "A"
+    )
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:current-dc"
+
+    def __init__(self, coordinator: Any, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry, "battery_12v_current")
+
+    @property
+    def native_value(self) -> float | None:
+        return self.data.battery_12v_current
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs: dict[str, Any] = {}
+        if self.data.dcdc_out_v is not None:
+            attrs["dcdc_out_v"] = self.data.dcdc_out_v
+        if self.data.dcdc_out_a is not None:
+            attrs["dcdc_out_a"] = self.data.dcdc_out_a
+        if self.data.gb_stale is not None:
+            attrs["stale_zeroed"] = self.data.gb_stale
+        if self.data.gb_ts:
+            attrs["gb_ts"] = self.data.gb_ts
         return attrs

@@ -252,6 +252,13 @@ def test_sqlite_bridge_merges_bms_and_auto_zeroes_after_2min(tmp_path: Path) -> 
             "cdcu_awake": True,
             "t4g_rsrp": -92,
             "t4g_temp_c": 14,
+            "volt_12v": 13.9,
+            "soc_12v": 100,
+            "curr_12v": 0.1,
+            "ebs_error": False,
+            "dcdc_error": False,
+            "dcdc_out_v": 13.9,
+            "dcdc_out_a": 11,
             "alarm_level": 0,
             "alarm_flags": 0,
         },
@@ -266,6 +273,13 @@ def test_sqlite_bridge_merges_bms_and_auto_zeroes_after_2min(tmp_path: Path) -> 
     assert snap["dcdc_active"] is True
     assert snap["gb_stale"] is False
     assert snap["t4g_rsrp"] == -92
+    assert snap["battery_12v_voltage"] == 13.9
+    assert snap["battery_12v_soc"] == 100
+    assert snap["battery_12v_current"] == 0.1
+    assert snap["dcdc_out_v"] == 13.9
+    assert snap["dcdc_out_a"] == 11
+    assert snap["ebs_error"] is False
+    assert snap["dcdc_error"] is False
 
     # 2) Age BMS row beyond 2 min -> auto-zeroed without touching static fields
     db2 = Database(db_path)
@@ -283,3 +297,8 @@ def test_sqlite_bridge_merges_bms_and_auto_zeroes_after_2min(tmp_path: Path) -> 
     assert snap_stale["dcdc_active"] is False
     assert snap_stale["pack_voltage"] == 602.4
     assert snap_stale["cell_diff_mv"] == 28
+    assert snap_stale["battery_12v_voltage"] == 13.9
+    assert snap_stale["battery_12v_soc"] == 100
+    assert snap_stale["battery_12v_current"] == 0.0
+    assert snap_stale["dcdc_out_v"] == 0.0
+    assert snap_stale["dcdc_out_a"] == 0

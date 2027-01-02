@@ -127,6 +127,15 @@
       },
       "t4g_temperature": {
         "name": "T4G 模组温度"
+      },
+      "battery_12v_voltage": {
+        "name": "12V 小电瓶电压"
+      },
+      "battery_12v_soc": {
+        "name": "12V 小电瓶电量"
+      },
+      "battery_12v_current": {
+        "name": "12V 小电瓶电流"
       }
     }
   },
