@@ -44,6 +44,7 @@ from .gb32960 import (
 from .live_ui import render_live_cockpit_html
 from .local_ingest import MAX_INGEST_BODY_BYTES, ingest_local_payload, sanitize_float
 from .models import UNKNOWN_UNIT
+from .nav_queue import NavCommandQueue, parse_trip_payload, render_nav_sender_html
 from .storage import Database
 from .track_export import (
     build_geojson_from_tracks,
@@ -313,6 +314,10 @@ def dispatch_request(
     default_days: int = DEFAULT_DAYS,
     redact: bool = False,
     local_ingest_enabled: bool = False,
+    headers: Optional[Mapping[str, str]] = None,
+    ingest_token: Optional[str] = None,
+    allow_local_ingest: bool = False,
+    nav_queue: Optional[NavCommandQueue] = None,
 ) -> Tuple[int, str, bytes]:
     """Pure request router for testing and HTTP handling.
 
@@ -539,6 +544,39 @@ def dispatch_request(
 
     if route in ("/live", "/live.html"):
         return 200, "text/html; charset=utf-8", render_live_cockpit_html().encode("utf-8")
+
+    if route in ("/nav", "/nav.html"):
+        return 200, "text/html; charset=utf-8", render_nav_sender_html().encode("utf-8")
+
+    if route in ("/api/nav/pending", "/api/nav/latest"):
+        auth_err = _check_ingest_auth(
+            headers=headers,
+            ingest_token=ingest_token,
+            allow_local_ingest=allow_local_ingest,
+        )
+        if auth_err is not None:
+            return auth_err
+        q = nav_queue if nav_queue is not None else NavCommandQueue(db_path)
+        if route == "/api/nav/pending":
+            since_id = (query.get("since_id") or [None])[0] or None
+            wait_raw = (query.get("wait") or ["0"])[0]
+            try:
+                wait_s = max(0.0, min(25.0, float(wait_raw)))
+            except ValueError:
+                wait_s = 0.0
+            cmd = q.wait_pending(since_id=since_id, wait_s=wait_s)
+            body = json.dumps(
+                {"ok": True, "has_command": cmd is not None, "command": cmd},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            return 200, "application/json; charset=utf-8", body
+        limit_raw = (query.get("limit") or ["10"])[0]
+        try:
+            lim = max(1, min(50, int(limit_raw)))
+        except ValueError:
+            lim = 10
+        body = json.dumps({"ok": True, "items": q.latest(limit=lim)}, ensure_ascii=False).encode("utf-8")
+        return 200, "application/json; charset=utf-8", body
 
     if route in ("/bms/diff", "/bms-diff.html"):
         if not db_path.exists():
@@ -772,6 +810,27 @@ def _check_want_openvpn_flag(flag_path: Optional[Path], *, max_age_s: float = 72
     return True
 
 
+def _check_ingest_auth(
+    *,
+    headers: Optional[Mapping[str, str]],
+    ingest_token: Optional[str],
+    allow_local_ingest: bool,
+) -> Optional[Tuple[int, str, bytes]]:
+    token = (ingest_token or "").strip()
+    if not (allow_local_ingest or token):
+        body = json.dumps(
+            {"error": "local_ingest_disabled", "hint": "start serve with --ingest-token or --allow-local-ingest"},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        return 403, "application/json; charset=utf-8", body
+    if token:
+        supplied = _extract_bearer_token(headers)
+        if not supplied or not hmac.compare_digest(supplied, token):
+            body = json.dumps({"error": "unauthorized"}, ensure_ascii=False).encode("utf-8")
+            return 401, "application/json; charset=utf-8", body
+    return None
+
+
 def dispatch_post_request(
     db_path: Path,
     target: str,
@@ -783,27 +842,22 @@ def dispatch_post_request(
     default_vin: Optional[str] = None,
     piggyback: Optional[CloudPiggybackTrigger] = None,
     want_openvpn_file: Optional[Path] = None,
+    nav_queue: Optional[NavCommandQueue] = None,
 ) -> Tuple[int, str, bytes]:
-    """Handle POST routes (currently ``POST /api/ingest/local``)."""
+    """Handle POST routes (``/api/ingest/local``, ``/api/nav/send``, ``/api/nav/ack``)."""
     parsed = urlsplit(target)
     route = parsed.path or "/"
-    if route != "/api/ingest/local":
+    if route not in ("/api/ingest/local", "/api/nav/send", "/api/nav/ack"):
         body = json.dumps({"error": "not_found", "path": route}, ensure_ascii=False).encode("utf-8")
         return 404, "application/json; charset=utf-8", body
 
-    token = (ingest_token or "").strip()
-    if not (allow_local_ingest or token):
-        body = json.dumps(
-            {"error": "local_ingest_disabled", "hint": "start serve with --ingest-token or --allow-local-ingest"},
-            ensure_ascii=False,
-        ).encode("utf-8")
-        return 403, "application/json; charset=utf-8", body
-
-    if token:
-        supplied = _extract_bearer_token(headers)
-        if not supplied or not hmac.compare_digest(supplied, token):
-            body = json.dumps({"error": "unauthorized"}, ensure_ascii=False).encode("utf-8")
-            return 401, "application/json; charset=utf-8", body
+    auth_err = _check_ingest_auth(
+        headers=headers,
+        ingest_token=ingest_token,
+        allow_local_ingest=allow_local_ingest,
+    )
+    if auth_err is not None:
+        return auth_err
 
     if len(body_bytes) > MAX_INGEST_BODY_BYTES:
         body = json.dumps({"error": "payload_too_large"}, ensure_ascii=False).encode("utf-8")
@@ -814,6 +868,37 @@ def dispatch_post_request(
     except (UnicodeDecodeError, ValueError):
         body = json.dumps({"error": "invalid_json"}, ensure_ascii=False).encode("utf-8")
         return 400, "application/json; charset=utf-8", body
+
+    if route == "/api/nav/send":
+        try:
+            cmd = parse_trip_payload(parsed_json)
+            if bool(parsed_json.get("resolve_only", False)):
+                res = {"ok": True, "resolved_only": True, "command": cmd, "summary": cmd.get("summary", "")}
+            else:
+                q = nav_queue if nav_queue is not None else NavCommandQueue(db_path)
+                res = q.enqueue(cmd)
+        except ValueError as exc:
+            body = json.dumps({"error": "bad_request", "detail": str(exc)}, ensure_ascii=False).encode("utf-8")
+            return 400, "application/json; charset=utf-8", body
+        body = json.dumps(res, ensure_ascii=False).encode("utf-8")
+        return 200, "application/json; charset=utf-8", body
+
+    if route == "/api/nav/ack":
+        if not isinstance(parsed_json, Mapping):
+            body = json.dumps({"error": "bad_request", "detail": "JSON object required"}, ensure_ascii=False).encode("utf-8")
+            return 400, "application/json; charset=utf-8", body
+        try:
+            q = nav_queue if nav_queue is not None else NavCommandQueue(db_path)
+            res = q.ack(
+                str(parsed_json.get("cmd_id") or ""),
+                ok=bool(parsed_json.get("ok", True)),
+                detail=str(parsed_json.get("detail") or ""),
+            )
+        except ValueError as exc:
+            body = json.dumps({"error": "bad_request", "detail": str(exc)}, ensure_ascii=False).encode("utf-8")
+            return 400, "application/json; charset=utf-8", body
+        body = json.dumps(res, ensure_ascii=False).encode("utf-8")
+        return 200, "application/json; charset=utf-8", body
 
     try:
         result = ingest_local_payload(db_path, parsed_json, default_vin=default_vin)
@@ -848,6 +933,7 @@ def build_server(
     """Create a configured ``ThreadingHTTPServer`` (not yet serving)."""
     resolved = Path(db_path)
     ingest_enabled = bool(allow_local_ingest or (ingest_token or "").strip())
+    shared_nav_queue = NavCommandQueue(resolved) if ingest_enabled else None
 
     class _HardenedHTTPServer(ThreadingHTTPServer):
         daemon_threads = True
@@ -896,7 +982,7 @@ def build_server(
         def _csp_for(self, content_type: str) -> str:
             if content_type.startswith("text/html"):
                 route = urlsplit(getattr(self, "path", "/") or "/").path or "/"
-                if route in ("/live", "/live.html"):
+                if route in ("/live", "/live.html", "/nav", "/nav.html"):
                     return _CSP_HTML
                 return _CSP_HTML_STATIC
             return _CSP_DEFAULT
@@ -913,12 +999,18 @@ def build_server(
 
         def do_GET(self) -> None:  # noqa: N802
             try:
+                if self.path.startswith("/api/nav/pending") and hasattr(self.request, "settimeout"):
+                    self.request.settimeout(40.0)
                 status, content_type, body = dispatch_request(
                     resolved,
                     self.path,
                     default_days=default_days,
                     redact=redact,
                     local_ingest_enabled=ingest_enabled,
+                    headers=dict(self.headers.items()),
+                    ingest_token=ingest_token,
+                    allow_local_ingest=allow_local_ingest,
+                    nav_queue=shared_nav_queue,
                 )
             except Exception as exc:  # pragma: no cover - defensive 500 path
                 status = 500
@@ -975,6 +1067,7 @@ def build_server(
                     default_vin=default_vin,
                     piggyback=piggyback,
                     want_openvpn_file=want_openvpn_file,
+                    nav_queue=shared_nav_queue,
                 )
             except TimeoutError:
                 self._write_response(
