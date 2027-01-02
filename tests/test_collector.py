@@ -1361,34 +1361,7 @@ class TestCloseNeverMasksTheRealError(unittest.TestCase):
 
 
 class TestConnectionBoundaryIsDeclared(unittest.TestCase):
-    """``Database._conn`` is private; analytics must use the declared hatch.
-
-    ``stats``, ``webreport`` and ``doctor`` need cross-table aggregates and
-    windowed reads that the per-row API does not carry. Reaching into the
-    private attribute from those modules would make a private field a public
-    one by accident. :meth:`Database.aggregate` exists so that boundary is a
-    decision rather than an erosion.
-    """
-
-    #: Every module in the package except :attr:`OWNER`. ``__init__.py`` is in
-    #: the list because a package that re-exported a helper reaching into
-    #: ``_conn`` is the same boundary erosion, one indirection away.
-    ANALYTICS = ("__init__.py", "stats.py", "webreport.py", "doctor.py",
-                 "export.py", "collectors.py", "cli.py", "models.py",
-                 "credentials.py", "clientinfo.py", "authz.py", "signing.py",
-                 "crypto.py", "errors.py", "endpoints.py", "http.py",
-                 "constants.py", "geofence.py", "mqttpub.py", "vault.py",
-                 "publisher.py", "mqtt_client.py", "sampler.py",
-                 "car_commands.py", "status_merge.py", "car_link.py",
-                 "control_gate.py",
-                 "mqtt_inbound.py", "mqtt_sub.py",
-                 "mqtt_reconnect.py", "vehicle_models.py", "server.py",
-                 "pg_sync.py", "cloud_live.py", "live_sessions.py",
-                 "analytics_ext.py", "ha_dashboard.py", "local_ingest.py",
-                 "gb32960.py", "demo_data.py", "live_ui.py",
-                 "__main__.py", "track_export.py", "charge_compare.py",
-                 "power_audit.py", "trip_analytics.py", "passive_cloud.py",
-                 "charge_thermal.py")
+    """``Database._conn`` is private; other modules must use ``Database.aggregate``."""
 
     #: The module that declares ``Database._conn``, and so the only one allowed
     #: to touch it. Everything else goes through the hatch.
@@ -1400,42 +1373,24 @@ class TestConnectionBoundaryIsDeclared(unittest.TestCase):
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
             "src", "xpengmate")
 
-    def test_every_listed_module_exists(self):
-        # A name that no longer resolves must not be skipped silently: a
-        # rename or a typo would quietly remove a module from the gate. One
-        # missing file is enough to fail it.
-        package = self._package()
-        missing = [name for name in self.ANALYTICS
-                   if not os.path.isfile(os.path.join(package, name))]
-        self.assertEqual(missing, [],
-                         "listed in ANALYTICS but not present in the package; "
-                         "the gate would skip it without saying so")
-
-    def test_no_module_escapes_the_list(self):
-        # The other direction: a module added later reaches into ``_conn``
-        # unchecked unless somebody remembered to list it. The gate is only
-        # as wide as this assertion says it is.
-        package = self._package()
-        modules = sorted(name for name in os.listdir(package)
-                         if name.endswith(".py"))
-        unlisted = [name for name in modules
-                    if name not in self.ANALYTICS and name != self.OWNER]
-        self.assertEqual(unlisted, [],
-                         "not listed in ANALYTICS and not the owner; add it, "
-                         "or it goes unchecked")
-
     def test_no_other_module_touches_the_private_connection(self):
         import ast
         package = self._package()
         offenders = []
-        for name in self.ANALYTICS:
-            path = os.path.join(package, name)
-            with open(path, encoding="utf-8") as handle:
-                tree = ast.parse(handle.read(), filename=path)
-            for node in ast.walk(tree):
-                if (isinstance(node, ast.Attribute)
-                        and node.attr == "_conn"):
-                    offenders.append(f"{name}:{node.lineno}")
+        for root, _, files in os.walk(package):
+            for name in sorted(files):
+                if not name.endswith(".py"):
+                    continue
+                rel = os.path.relpath(os.path.join(root, name), package)
+                if rel == self.OWNER:
+                    continue
+                path = os.path.join(root, name)
+                with open(path, encoding="utf-8") as handle:
+                    tree = ast.parse(handle.read(), filename=path)
+                for node in ast.walk(tree):
+                    if (isinstance(node, ast.Attribute)
+                            and node.attr == "_conn"):
+                        offenders.append(f"{rel}:{node.lineno}")
         self.assertEqual(offenders, [],
                          "reach into Database._conn directly; use "
                          "Database.aggregate instead")

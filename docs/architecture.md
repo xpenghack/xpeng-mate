@@ -62,7 +62,8 @@ flowchart LR
 | `collectors.py` | 采集调度：状态/充电/行程滑窗回填/能耗 | `Collector`、`EnergyCollector` |
 | `storage.py` | SQLite schema（自动迁移经纬度与胎压列）、写入、聚合、prune、权限收紧 | `Database` |
 | `stats.py` / `export.py` / `webreport.py` | 能耗/驻车统计、CSV/JSON 导出、纯离线 SVG 报表（胎压趋势/充电曲线/行程轨迹） | `render_html` |
-| `server.py` | 内置零依赖只读 Web 看板（`/`、`/api/status`、`/healthz`） | `dispatch_request`、`build_server` |
+| `server.py` | 内置零依赖 Web 看板与直推网关（`/`、`/live`、`/bms`、`/bms/diff`、`/charges/compare`、`/nav`、`/api/status`、`/api/bms`、`/api/trips`、`/api/nav/*`、`/api/ingest/local`、`/healthz`） | `dispatch_request`、`dispatch_post_request`、`build_server` |
+| `nav_queue.py` | 远程多站行程解析（Gemini JSON / 箭头链 / 多地图链接）、地理编码（高德 / Nominatim 转 GCJ-02）、SQLite + `Condition` 4G 长轮询队列、`/nav` 移动网页与可选本地 MQTT 镜像 | `NavCommandQueue`、`parse_trip_payload`、`render_nav_sender_html` |
 | `pg_sync.py` | SQLite → PostgreSQL 幂等同步核心（`xpengmate sync-pg` 与脚本共用） | `sync`、`TABLE_SPECS` |
 | `sampler.py` | 采样自适应策略：模式机、抖动、每 VIN 相位、退避地板（已接入 `daemon --sampler-interval`） | `SamplingPolicy` |
 | `geofence.py` | 本地地理围栏与纯标准库 GCJ-02 ↔ WGS84 坐标转换（已接入 `daemon` 与 `geofence` CLI） | `Fence`、`FenceSet`、`gcj02_to_wgs84` |
@@ -97,7 +98,7 @@ flowchart TD
   返回 `False`、零实体注册、零网络。支持两种本地模式：
   - `sqlite`（`SqliteBridgeTransport`）：以只读模式打开 `db_path`（默认 `data_dir/xpengmate.db`）并读取最新 `vehicle_states` 行（含胎压），不触网且变更路由恒为 `sendable=False`。
   - `offline`（`OfflineTransport`）：校验明文 `shared_prefs/` 后注册预览实体，车况字段均为 `None`（未知）。
-- **实体面**：sensor ×8（基础 4 项 + 4 轮胎压 `unverified`）、binary_sensor ×3、lock ×1、climate ×1、switch ×1（充电起停）。**控车面**：8 个服务
+- **实体面**：device_tracker ×1、sensor ×25（基础 8 项 + 四轮胎压 + 10 项高压 BMS/T4G + 3 项 12V EBS 电压/SOC/电流）、binary_sensor ×10、lock ×1、climate ×1、switch ×1（共 39 实体）。**控车面**：8 个服务
   （`find_vehicle` / `whistle` / `double_flash` / `open_trunk` / `close_trunk` / `start_vehicle` / `start_charging` / `stop_charging`）
   与 `lock`（OPEN|CLOSE）、`climate`（TARGET_TEMPERATURE|TURN_ON|TURN_OFF）、`switch`（充电起停）控制方法；
   命令经注入 transport 发送，仅由显式服务/实体调用触发，均须先过 `ControlGate`（默认停发）。

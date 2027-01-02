@@ -4,6 +4,21 @@
 
 > 0.1.0 之前为内部开发阶段，没有公开发布版本。
 
+## [Unreleased]
+
+### 新增
+
+- **远程多站行程解析、4G HTTPS 长轮询队列与 `/nav` 手机发送页（`nav_queue.py` / `server.py` / `docs/remote-nav.md`）**：
+  - `xpengmate serve` 新增 `GET /nav`（移动端多站行程发送页，内置 Gemini Gem 系统提示词一键复制与最近回执状态）、`POST /api/nav/send`（支持结构化 `stops[]`、`dest` + `via[]` 最多 15 途经点、Gemini JSON 代码块、`A -> B -> C`、编号列表、高德/苹果/谷歌/`geo:` 链接及 `resolve_only: true` 仅解析模式）、`GET /api/nav/pending?wait=25`（SQLite + `Condition` 毫秒唤醒长轮询）、`GET /api/nav/latest` 与 `POST /api/nav/ack`。
+  - 支持纯中文地名地理编码：优先 `AMAP_WEB_KEY`（高德直出 GCJ-02），未配置时自动回退 OpenStreetMap Nominatim + 本地 WGS-84 → GCJ-02 转换。
+  - 可选配置 `XPENG_NAV_MQTT_HOST`（及端口/账号密码）后，下发与 4G 端回执同步零依赖镜像发布至本地 MQTT Broker，实现 4G/5G 与家庭 Wi-Fi 双通道收敛。
+- **12V 小电瓶 EBS 传感器接入 Home Assistant（共 39 实体）**：
+  - `custom_components/xpeng_mate/` 新增 `battery_12v_voltage`、`battery_12v_soc` 与 `battery_12v_current` 三项传感器，与 T4G `ICAN 0x24a` 零功耗旁路采数闭环打通。
+
+### 优化
+
+- **移除 `TestConnectionBoundaryIsDeclared` 硬编码模块名单**：改为动态遍历 `src/xpengmate/**/*.py`（排除 `storage.py`）执行 `Database._conn` 边界 AST 检查，消除新增模块时的手动名单维护成本。
+
 ## [0.8.0] - 2026-12-29
 
 ### 新增
