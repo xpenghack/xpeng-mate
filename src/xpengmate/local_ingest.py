@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
+from .geofence import gcj02_to_wgs84
 from .models import Vehicle, VehicleState
 from .storage import Database
 
@@ -225,6 +226,17 @@ def ingest_local_payload(
     hvac_on = None if hvac_raw is None else (1 if bool(hvac_raw) else 0)
     latitude = sanitize_float(_first_present(payload, "latitude", "lat"), lo=-90.0, hi=90.0, reject_sentinels=False)
     longitude = sanitize_float(_first_present(payload, "longitude", "lon", "lng"), lo=-180.0, hi=180.0, reject_sentinels=False)
+    if latitude is not None and longitude is not None:
+        coord_sys = str(_first_present(payload, "coord_system", "datum") or "").strip().lower()
+        # xp-t4g-node reads CDU_TBOX/gps (GCJ-02) before the first GB/T 32960 (WGS-84) frame arrives.
+        is_pre_gb_t4g_gps = (
+            not coord_sys
+            and source == "xp-t4g-node"
+            and "gb_ts" not in payload
+            and "gb_stale" not in payload
+        )
+        if coord_sys in {"gcj02", "gcj-02"} or is_pre_gb_t4g_gps:
+            latitude, longitude = gcj02_to_wgs84(latitude, longitude)
     tires = _extract_tires(payload)
 
     cell_max_mv = sanitize_int(_first_present(payload, "cell_max_mv"), lo=1500, hi=5000)

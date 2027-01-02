@@ -66,6 +66,7 @@
 | `custom_components/` | HACS 兼容 Home Assistant 集成 `xpeng_mate`（`sqlite` 只读桥接、`offline` 预览、中英双语翻译、8 个控车服务与实体） |
 | `homeassistant/` | 配套 Home Assistant 前端主题（双模 `xpeng-cockpit` 与可选 NERV/CRT `xpeng-eva` 主题）及融合 BMS 告警包（`packages/xpeng_mate_bms_alerts.yaml`） |
 | `grafana/` | 8 份预置 Grafana 仪表盘 JSON（含 T4G 150 节电芯深度体检、驻车掉电、电池健康与充电统计）与自动数据源/面板 provisioning 配置 |
+| `deploy/` | 脱敏部署模板（`deploy/systemd/`：`xpengmate-ingest` 与 15m TimescaleDB 同步单元） |
 | `scripts/` | 工程脚本：`grafana_pg_sync.py`、`redline_scan.py`、`device_window_prep.py` 及脱敏自提取脚本（[`scripts/extract/`](scripts/extract/README.md)） |
 | `docs/` | 架构说明、核心库文档、脱敏政策、设备窗口操作单、移动端协议与自提取研究（[`docs/research/`](docs/research/README.md)）及矢量资产（`docs/assets/`） |
 | `tests/` | 离线核心测试、容器打包校验、仓库卫生与二进制白名单门禁、Grafana SQL 对齐校验与 HA 行为测试 |

@@ -302,3 +302,69 @@ def test_sqlite_bridge_merges_bms_and_auto_zeroes_after_2min(tmp_path: Path) -> 
     assert snap_stale["battery_12v_current"] == 0.0
     assert snap_stale["dcdc_out_v"] == 0.0
     assert snap_stale["dcdc_out_a"] == 0
+
+
+def test_local_ingest_normalizes_gcj02_and_preserves_gb_wgs84(tmp_path):
+    """Explicit coord_system=gcj02 and cold-boot pre-GB T4G frames normalize to WGS-84; GB WGS-84 stays intact."""
+    from xpengmate.geofence import wgs84_to_gcj02
+    from xpengmate.local_ingest import ingest_local_payload
+    from xpengmate.storage import Database
+
+    db_path = tmp_path / "coords.db"
+    wgs_lat, wgs_lon = 31.0, 121.0
+    gcj_lat, gcj_lon = wgs84_to_gcj02(wgs_lat, wgs_lon)
+
+    # 1) Cold-boot xp-t4g-node packet (no gb_ts / gb_stale) carries CDU_TBOX/gps GCJ-02 -> converted to WGS-84
+    ingest_local_payload(
+        db_path,
+        {
+            "vin": "MOCK_COORD_0001",
+            "source": "xp-t4g-node",
+            "t4g_event": "gps_init",
+            "observed_at": 1_798_500_000,
+            "latitude": gcj_lat,
+            "longitude": gcj_lon,
+            "force": True,
+        },
+    )
+    # 2) Post-GB xp-t4g-node packet (has gb_ts) already carries GB/T 32960 WGS-84 -> NOT double-converted
+    ingest_local_payload(
+        db_path,
+        {
+            "vin": "MOCK_COORD_0001",
+            "source": "xp-t4g-node",
+            "t4g_event": "gb_active",
+            "gb_ts": "2026-12-29 22:20:31",
+            "gb_stale": False,
+            "observed_at": 1_798_500_100,
+            "latitude": wgs_lat,
+            "longitude": wgs_lon,
+            "force": True,
+        },
+    )
+    # 3) Explicit coord_system=gcj02 from any local source -> converted to WGS-84
+    ingest_local_payload(
+        db_path,
+        {
+            "vin": "MOCK_COORD_0001",
+            "source": "g6-hub",
+            "coord_system": "gcj02",
+            "observed_at": 1_798_500_200,
+            "latitude": gcj_lat,
+            "longitude": gcj_lon,
+            "force": True,
+        },
+    )
+
+    db = Database(db_path, read_only=True)
+    try:
+        rows = db._conn.execute(
+            "SELECT observed_at, latitude, longitude FROM vehicle_states ORDER BY observed_at ASC"
+        ).fetchall()
+    finally:
+        db.close()
+
+    assert len(rows) == 3
+    for row in rows:
+        assert abs(row["latitude"] - wgs_lat) < 1e-4
+        assert abs(row["longitude"] - wgs_lon) < 1e-4
